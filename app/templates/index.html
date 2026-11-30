@@ -62,6 +62,30 @@
             border-radius: 4px;
             margin-bottom: 20px;
         }
+        .badge-ok {
+            background: #dcfce7;
+            color: #166534;
+            padding: 3px 8px;
+            border-radius: 4px;
+            font-weight: bold;
+        }
+        .badge-warn {
+            background: #fef3c7;
+            color: #92400e;
+            padding: 3px 8px;
+            border-radius: 4px;
+            font-weight: bold;
+        }
+        .grid-2 {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+        }
+        @media (max-width: 900px) {
+            .grid-2 {
+                grid-template-columns: 1fr;
+            }
+        }
     </style>
 </head>
 <body>
@@ -89,10 +113,113 @@
     </div>
     {% endif %}
 
+    {% if thr_compare and ml_compare %}
+    <div class="card">
+        <h2>Сравнение алгоритмов с эталонной разметкой (reference_events.csv)</h2>
+        <table>
+            <thead>
+                <tr>
+                    <th>Метод обнаружения</th>
+                    <th>Всего эталонных событий</th>
+                    <th>Найдено (TP)</th>
+                    <th>Пропущено (FN)</th>
+                    <th>Ложные тревоги (FP)</th>
+                    <th>Ложных тревог / час (К-03)</th>
+                    <th>Критерий К-02 (&ge; 8 из {{ ml_compare.ref_count }})</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><b>Пороговый метод</b></td>
+                    <td>{{ thr_compare.ref_count }}</td>
+                    <td>{{ thr_compare.found }}</td>
+                    <td>{{ thr_compare.missed }}</td>
+                    <td>{{ thr_compare.false_alarms }}</td>
+                    <td>{{ thr_compare.false_alarms_per_hour }}</td>
+                    <td>
+                        {% if thr_compare.k02_passed %}
+                            <span class="badge-ok">Пройден</span>
+                        {% else %}
+                            <span class="badge-warn">Не пройден</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                <tr>
+                    <td><b>ML-метод (Isolation Forest)</b></td>
+                    <td>{{ ml_compare.ref_count }}</td>
+                    <td>{{ ml_compare.found }}</td>
+                    <td>{{ ml_compare.missed }}</td>
+                    <td>{{ ml_compare.false_alarms }}</td>
+                    <td>{{ ml_compare.false_alarms_per_hour }}</td>
+                    <td>
+                        {% if ml_compare.k02_passed %}
+                            <span class="badge-ok">Пройден</span>
+                        {% else %}
+                            <span class="badge-warn">Не пройден</span>
+                        {% endif %}
+                    </td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+
     {% if plot_html %}
     <div class="card">
         <h1>Панель графиков сигналов</h1>
         {{ plot_html | safe }}
+    </div>
+    {% endif %}
+
+     {% if summary %}
+    <div class="grid-2">
+        <div class="card">
+            <h2>События: Пороговый метод ({{ thr_events | length }} шт.)</h2>
+            <table>
+                <thead>
+                    <tr>
+                        <th>№</th>
+                        <th>Параметр</th>
+                        <th>Начало — Конец</th>
+                        <th>Пик (Откл.)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for ev in thr_events %}
+                    <tr>
+                        <td>{{ ev.event_id }}</td>
+                        <td><b>{{ ev.parameter_name }}</b></td>
+                        <td>{{ ev.start_time }}<br>{{ ev.end_time }} ({{ ev.duration_min }} м.)</td>
+                        <td>{{ ev.peak_value }} ({% if ev.deviation > 0 %}+{% endif %}{{ ev.deviation }})</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <h2>События: Isolation Forest ({{ ml_events | length }} шт.)</h2>
+            <table>
+                <thead>
+                    <tr>
+                        <th>№</th>
+                        <th>Параметр</th>
+                        <th>Начало — Конец</th>
+                        <th>Пик (Откл.)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for ev in ml_events %}
+                    <tr>
+                        <td>{{ ev.event_id }}</td>
+                        <td><b>{{ ev.parameter_name }}</b></td>
+                        <td>{{ ev.start_time }}<br>{{ ev.end_time }} ({{ ev.duration_min }} м.)</td>
+                        <td>{{ ev.peak_value }} ({% if ev.deviation > 0 %}+{% endif %}{{ ev.deviation }})</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
     </div>
     {% endif %}
 

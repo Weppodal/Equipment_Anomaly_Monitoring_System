@@ -1,147 +1,36 @@
-import io
 import os
-import pandas as pd
 import plotly.graph_objects as go
 from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
+from app.validate import validate_telemetry_csv
+from app.analyze import detect_anomalies_threshold, detect_anomalies_isolation_forest, compare_events
 
 app = FastAPI(title="Мониторинг аномалий оборудования")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+REF_EVENTS_PATH = os.path.join(os.path.dirname(BASE_DIR), "tests", "fixtures", "reference_events.csv")
+
 templates = Jinja2Templates(directory=os.path.join(BASE_DIR, "templates"))
 
-NUMERIC_COLUMNS = ["temperature", "vibration", "current", "pressure"]
-
-REQUIRED_COLUMNS = ["timestamp", "device_id", *NUMERIC_COLUMNS]
-
-
-def validate_telemetry_csv(content: bytes):
-    """Проверка CSV файлов"""
-    try:
-        df = pd.read_csv(io.BytesIO(content))
-    except Exception as e:
-        return None, f"Ошибка чтения CSV-файла: {e}"
-
-    # 1. Проверка обязательных колонок
-    missing_cols = [col for col in REQUIRED_COLUMNS if col not in df.columns]
-    if missing_cols:
-        return None, f"Отсутствуют обязательные колонки: {', '.join(missing_cols)}"
-
-    # 2. Проверка, есть ли вообще записи
-    if len(df) == 0:
-        return None, "Файл пуст (0 записей)."
-
-    # Проверка явных единиц измерения (Ошибка Е-04)
-    # Проверяем опциональную колонку temperature_unit (если она есть в файле)
-    if "temperature_unit" in df.columns:
-        bad_units = df[df["temperature_unit"].astype(str).str.strip().str.upper() != "C"]
-        if not bad_units.empty:
-            wrong_u = bad_units["temperature_unit"].iloc[0]
-            return None, (
-                f"Ошибка Е-04 (Другая единица измерения): для температуры указана единица '{wrong_u}', "
-                "ожидается шкала Цельсия ('C')."
-            )
-
-    # 3. Проверка формата временных меток
-    try:
-        df["timestamp"] = pd.to_datetime(df["timestamp"], format="%Y-%m-%d %H:%M:%S")
-    except Exception:
-        return None, "Ошибка формата времени: колонка timestamp должна соответствовать ГГГГ-ММ-ДД ЧЧ:ММ:СС."
-
-    # Проверка повторных меток времени
-    dup_mask = df["timestamp"].duplicated(keep="first")
-    if dup_mask.any():
-        dup_ts = ', '.join(ts.strftime("%Y-%m-%d %H:%M:%S") for ts in df.loc[dup_mask, 'timestamp'])
-        dup_count = int(dup_mask.sum())
-        return None, (
-            f"Ошибка временных меток (Сценарий П-03): обнаружены повторяющиеся метки времени "
-            f"({dup_count} дубл., повторяющиеся метки: {dup_ts})."
+# Функция генерации красных прямоугольников (shapes) для выбранного датчика и метода
+def get_shapes_for(param_name: str, events_list: list[dict]) -> list[dict]:
+    return [
+        dict(
+            type="rect",
+            xref="x",
+            yref="paper",
+            x0=ev["start_time"],
+            x1=ev["end_time"],
+            y0=0,
+            y1=1,
+            fillcolor="rgba(220, 38, 38, 0.28)",
+            line=dict(color="rgba(220, 38, 38, 0.8)", width=1),
+            layer="below",
         )
-
-    df = df.sort_values("timestamp").reset_index(drop=True)
-
-    # Проверка пропусков и NaN, некорректных значений (Ошибка Е-02)
-    cols_with_nan = []
-    nan_rows_mask = df["device_id"].isna()  # учитываем пропуски и в device_id
-
-    error_text = []
-
-    for col in NUMERIC_COLUMNS:
-        non_null_mask = df[col].notna()
-        converted = pd.to_numeric(df[col], errors="coerce")
-
-        # Если ячейка была не пустой, но после to_numeric стала NaN — значит там текст/мусор
-        invalid_type_mask = non_null_mask & converted.isna()
-        if invalid_type_mask.any():
-            bad_ids = df[invalid_type_mask].index
-            bad_values_text = [
-                f"{df.loc[bad_idx, col]} (время: {df.loc[bad_idx, 'timestamp'].strftime('%Y-%m-%d %H:%M:%S')})"
-                for bad_idx in bad_ids
-            ]
-            error_text.append(f"Ошибка типа данных: некорректное числовое значение '{', '.join(bad_values_text)}' в колонке '{col}'")
-            continue
-
-        # Сохраняем уже очищенную числовую колонку и фиксируем пустые ячейки (NaN)
-        df[col] = converted
-        nan_count = int(df[col].isna().sum())
-        if nan_count > 0:
-            cols_with_nan.append(f"{col} ({nan_count} шт.)")
-            nan_rows_mask = nan_rows_mask | df[col].isna()
-
-    if len(error_text) > 0:
-        return None, "\n".join(error_text)
-
-    if nan_rows_mask.any():
-        if df["device_id"].isna().any():
-            cols_with_nan.insert(0, f"device_id ({int(df['device_id'].isna().sum())} шт.)")
-        nan_times = df.loc[nan_rows_mask, "timestamp"]
-        t_start = nan_times.min().strftime("%Y-%m-%d %H:%M:%S")
-        t_end = nan_times.max().strftime("%Y-%m-%d %H:%M:%S")
-        time_info = t_start if t_start == t_end else f"в интервале с {t_start} по {t_end}"
-
-        return None, (
-            f"Ошибка Е-02 (Пропуски и NaN): обнаружены пустые значения в колонках: {', '.join(cols_with_nan)} "
-            f"(время: {time_info})."
-        )
-
-    # Проверяем значение температуры, даже если есть колонка единиц измерения температуры и там написано "С", если нету этой колонки, по умолчанию считаем в Цельсиях
-    if (df["temperature"] > 150).any() or (df["temperature"] < -50).any():
-        bad_temp_idx = df[(df["temperature"] > 150) | (df["temperature"] < -50)].index.min()
-        bad_temp = df.at[bad_temp_idx, "temperature"]
-        bad_ts = df.at[bad_temp_idx, "timestamp"].strftime("%Y-%m-%d %H:%M:%S")
-        return None, (
-            f"Ошибка Е-04 (Некорректная шкала температуры): значение {bad_temp} (в {bad_ts}) "
-            "выходит за допустимый диапазон для градусов Цельсия (-50..150 °C). Возможно, данные переданы в Кельвинах или Фаренгейтах."
-        )
-
-    # 5. Проверка разрывов (Ошибка Е-03)
-    diffs = df["timestamp"].diff().dropna()
-    max_gap = diffs.max()
-    if max_gap > pd.Timedelta(minutes=15):
-        gap_idx = diffs.idxmax()
-        t_before = df.loc[gap_idx - 1, "timestamp"].strftime("%Y-%m-%d %H:%M:%S")
-        t_after = df.loc[gap_idx, "timestamp"].strftime("%Y-%m-%d %H:%M:%S")
-        return None, (
-            f"Ошибка Е-03 (Длинный период без данных): обнаружен разрыв телеметрии длиной {int(max_gap.total_seconds() // 60)} мин. "
-            f"(отсутствуют данные с {t_before} по {t_after})."
-        )
-
-    # 6. Проверка регулярности шага (Ошибка Е-01)
-    bad_step_mask = diffs.notna() & (diffs != pd.Timedelta(minutes=1))
-    if bad_step_mask.any():
-        first_bad_idx = diffs[bad_step_mask].index[0]
-        t_prev = df.loc[first_bad_idx - 1, "timestamp"].strftime("%Y-%m-%d %H:%M:%S")
-        t_curr = df.loc[first_bad_idx, "timestamp"].strftime("%Y-%m-%d %H:%M:%S")
-        actual_sec = int(diffs.loc[first_bad_idx].total_seconds())
-
-        return None, (
-            f"Ошибка Е-01 (Нерегулярный шаг датчика): интервал между записями нарушен "
-            f"(ожидается 60 сек., фактически {actual_sec} сек. между {t_prev} и {t_curr})."
-        )
-
-    return df, None
-
+        for ev in events_list
+        if ev["parameter_name"] == param_name
+    ]
 
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
@@ -173,12 +62,23 @@ async def upload_file(
             },
         )
 
+    # Делаем поиск аномалий 2-мя способами
+    thr_events = detect_anomalies_threshold(df)
+    ml_events = detect_anomalies_isolation_forest(df)
+
+    # Сравниваем оба метода с эталонной разметкой событий
+    thr_compare = compare_events(thr_events, df, REF_EVENTS_PATH)
+    ml_compare = compare_events(ml_events, df, REF_EVENTS_PATH)
+
+    # Делаем графики параметров из прочтённого файла
     params_info = [
     ("temperature", "Температура (°C)"),
     ("vibration", "Вибрация (мм/с)"),
     ("current", "Ток двигателя (А)"),
     ("pressure", "Давление (бар)"),
     ]
+
+    device_id = str(df["device_id"].iat[0])
 
     fig = go.Figure() # График
 
@@ -194,39 +94,73 @@ async def upload_file(
         )
 
     # Создаем кнопки выпадающего списка внутри самого графика
-    buttons = []
-    for idx, (col, label) in enumerate(params_info):
-        visibility = [i == idx for i in range(len(params_info))]
-        buttons.append(
-            dict(
-                label=label,
-                method="update",
-                args=[
-                    {"visible": visibility},
-                    {
-                        "title": {
-                            "text": f"Показания датчика: {label} (Оборудование: {df['device_id'].iloc[0]})",
-                            "y": 0.96
-                        },
-                        "yaxis": {"title": {"text": label}},
-                    },
-                ],
+    param_buttons = []
+
+    for method_offset, (method_name, events_list, default_visible_idx) in enumerate(
+        (("Пороговый метод", thr_events, 0), ("ML Isolation Forest", ml_events, None))
+    ):
+        # Маркеры в центрах аномалий для всплывающих подсказок при наведении
+        for idx, (col, _) in enumerate(params_info):
+            ev_for_param = [e for e in events_list if e["parameter_name"] == col]
+            mid_times = [e["start_time"] + (e["end_time"] - e["start_time"]) / 2 for e in ev_for_param]
+            peaks = [e["peak_value"] for e in ev_for_param]
+            hover_texts = [
+                f"<b>Событие #{e['event_id']} ({method_name})</b><br>"
+                f"Начало: {e['start_time']}<br>"
+                f"Конец: {e['end_time']} ({e['duration_min']} мин.)<br>"
+                f"Пик: {e['peak_value']} (откл. {e['deviation']:+})"
+                for e in ev_for_param
+            ]
+            fig.add_trace(
+                go.Scatter(
+                    x=mid_times,
+                    y=peaks,
+                    mode="markers",
+                    marker=dict(size=14, color="rgba(220, 38, 38, 0.75)", symbol="diamond"),
+                    text=hover_texts,
+                    hoverinfo="text",
+                    showlegend=False,
+                    visible=(default_visible_idx == idx),
+                )
             )
-        )
+
+        # Кнопки
+        for idx, (col, label) in enumerate(params_info):
+            visibility = [False] * 12
+            visibility[idx] = True  # линия датчика
+            visibility[4 + method_offset * 4 + idx] = True  # маркеры подсказок для этого метода и датчика
+            param_buttons.append(
+                dict(
+                    label=f"{label} [{method_name}]",
+                    method="update",
+                    args=[
+                        {"visible": visibility},
+                        {
+                            "title": {
+                                "text": (f"Показания датчика: {label} - {method_name} (Оборудование: {device_id})"),
+                                "y": 0.96
+                            },
+                            "yaxis": {"title": {"text": label}},
+                            "shapes": get_shapes_for(col, events_list),
+                        },
+                    ],
+                )
+            )
 
     fig.update_layout(
         title=dict(
-            text=f"Показания датчика: {params_info[0][1]} (Оборудование: {df['device_id'].iloc[0]})",
+            text=f"Показания датчика: {label} - Пороговый метод (Оборудование: {device_id})",
             y=0.96,
         ),
         xaxis_title="Время измерения",
         yaxis_title=params_info[0][1],
         height=480,
         margin=dict(l=20, r=20, t=90, b=20),
+        shapes = get_shapes_for("temperature", thr_events),
         updatemenus=[
             dict(
                 active=0,
-                buttons=buttons,
+                buttons=param_buttons,
                 direction="down",
                 showactive=True,
                 x=0.0,
@@ -242,7 +176,7 @@ async def upload_file(
     summary = {
         "filename": file.filename,
         "rows": len(df),
-        "device_id": df["device_id"].iloc[0],
+        "device_id": device_id,
         "start_time": df["timestamp"].min(),
         "end_time": df["timestamp"].max(),
     }
@@ -253,5 +187,9 @@ async def upload_file(
         context={
             "summary": summary,
             "plot_html": plot_html,
+            "thr_events": thr_events,
+            "ml_events": ml_events,
+            "thr_compare": thr_compare,
+            "ml_compare": ml_compare,
         },
     )
