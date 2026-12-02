@@ -10,16 +10,16 @@ def validate_telemetry_csv(content: bytes):
     try:
         df = pd.read_csv(io.BytesIO(content))
     except Exception as e:
-        return None, f"Ошибка чтения CSV-файла: {e}"
+        return None, f"Ошибка чтения CSV-файла: {e}", None
 
     # 1. Проверка обязательных колонок
     missing_cols = [col for col in REQUIRED_COLUMNS if col not in df.columns]
     if missing_cols:
-        return None, f"Отсутствуют обязательные колонки: {', '.join(missing_cols)}"
+        return None, f"Отсутствуют обязательные колонки: {', '.join(missing_cols)}", None
 
     # 2. Проверка, есть ли вообще записи
     if len(df) == 0:
-        return None, "Файл пуст (0 записей)."
+        return None, "Файл пуст (0 записей).", None
 
     # Проверка явных единиц измерения (Ошибка Е-04)
     # Проверяем опциональную колонку temperature_unit (если она есть в файле)
@@ -30,13 +30,13 @@ def validate_telemetry_csv(content: bytes):
             return None, (
                 f"Ошибка Е-04 (Другая единица измерения): для температуры указана единица '{wrong_u}', "
                 "ожидается шкала Цельсия ('C')."
-            )
+            ), None
 
     # 3. Проверка формата временных меток
     try:
         df["timestamp"] = pd.to_datetime(df["timestamp"], format="%Y-%m-%d %H:%M:%S")
     except Exception:
-        return None, "Ошибка формата времени: колонка timestamp должна соответствовать ГГГГ-ММ-ДД ЧЧ:ММ:СС."
+        return None, "Ошибка формата времени: колонка timestamp должна соответствовать ГГГГ-ММ-ДД ЧЧ:ММ:СС.", None
 
     # Проверка повторных меток времени
     dup_mask = df["timestamp"].duplicated(keep="first")
@@ -46,7 +46,7 @@ def validate_telemetry_csv(content: bytes):
         return None, (
             f"Ошибка временных меток (Сценарий П-03): обнаружены повторяющиеся метки времени "
             f"({dup_count} дубл., повторяющиеся метки: {dup_ts})."
-        )
+        ), None
 
     df = df.sort_values("timestamp").reset_index(drop=True)
 
@@ -79,7 +79,7 @@ def validate_telemetry_csv(content: bytes):
             nan_rows_mask = nan_rows_mask | df[col].isna()
 
     if len(error_text) > 0:
-        return None, "\n".join(error_text)
+        return None, "\n".join(error_text), None
 
     if nan_rows_mask.any():
         if df["device_id"].isna().any():
@@ -91,7 +91,7 @@ def validate_telemetry_csv(content: bytes):
 
         return None, (
             f"Ошибка Е-02 (Пропуски и NaN): обнаружены пустые значения в колонках: {', '.join(cols_with_nan)} "
-            f"(время: {time_info})."
+            f"(время: {time_info}).", None
         )
 
     # Проверяем значение температуры, даже если есть колонка единиц измерения температуры и там написано "С", если нету этой колонки, по умолчанию считаем в Цельсиях
@@ -99,8 +99,9 @@ def validate_telemetry_csv(content: bytes):
         bad_temp_idx = df[(df["temperature"] > 150) | (df["temperature"] < -50)].index.min()
         bad_temp = df.at[bad_temp_idx, "temperature"]
         bad_ts = df.at[bad_temp_idx, "timestamp"].strftime("%Y-%m-%d %H:%M:%S")
-        return None, (
-            f"Ошибка Е-04 (Некорректная шкала температуры): значение {bad_temp} (в {bad_ts}) "
+        return df, None, (
+            #f"Ошибка Е-04 (Некорректная шкала температуры): значение {bad_temp} (в {bad_ts}) "
+            f"Значение {bad_temp} (в {bad_ts}) "
             "выходит за допустимый диапазон для градусов Цельсия (-50..150 °C). Возможно, данные переданы в Кельвинах или Фаренгейтах."
         )
 
@@ -114,7 +115,7 @@ def validate_telemetry_csv(content: bytes):
         return None, (
             f"Ошибка Е-03 (Длинный период без данных): обнаружен разрыв телеметрии длиной {int(max_gap.total_seconds() // 60)} мин. "
             f"(отсутствуют данные с {t_before} по {t_after})."
-        )
+        ), None
 
     # 6. Проверка регулярности шага (Ошибка Е-01)
     bad_step_mask = diffs.notna() & (diffs != pd.Timedelta(minutes=1))
@@ -127,6 +128,6 @@ def validate_telemetry_csv(content: bytes):
         return None, (
             f"Ошибка Е-01 (Нерегулярный шаг датчика): интервал между записями нарушен "
             f"(ожидается 60 сек., фактически {actual_sec} сек. между {t_prev} и {t_curr})."
-        )
+        ), None
 
-    return df, None
+    return df, None, None

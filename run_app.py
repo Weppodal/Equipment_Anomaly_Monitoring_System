@@ -10,7 +10,7 @@ venv_dir = os.path.join(BASE_DIR, ".venv")
 is_windows = os.name == "nt"
 
 def open_brower():
-    time.sleep(1.5) # Ждём 1.5 секунды, пока uvicorn поднимет сервер
+    time.sleep(2) # Ждём 2 секунды, пока uvicorn поднимет сервер
     webbrowser.open("http://127.0.0.1:8000")
 
 python_bin = os.path.join(venv_dir, "Scripts", "python.exe") if is_windows else os.path.join(venv_dir, "bin", "python")

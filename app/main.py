@@ -68,7 +68,7 @@ async def upload_file(
         )
 
     content = await file.read()
-    df, error = validate_telemetry_csv(content)
+    df, error, warning = validate_telemetry_csv(content)
 
     if error:
         return templates.TemplateResponse(
@@ -170,7 +170,7 @@ async def upload_file(
 
     fig.update_layout(
         title=dict(
-            text=f"Показания датчика: {label} - Пороговый метод (Оборудование: {device_id})",
+            text=f"Показания датчика: {params_info[0][1]} - Пороговый метод (Оборудование: {device_id})",
             y=0.96,
         ),
         xaxis_title="Время измерения",
@@ -207,6 +207,7 @@ async def upload_file(
         name="index.html",
         context={
             "summary": summary,
+            "warning": warning,
             "plot_html": plot_html,
             "thr_events": thr_events,
             "ml_events": ml_events,

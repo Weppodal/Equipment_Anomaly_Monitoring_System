@@ -21,9 +21,6 @@ def _build_events_from_mask(df: pd.DataFrame, param_masks: dict[str, pd.Series])
         # Нумеруем непрерывные группы (островки) True в маске
         group_ids = (mask != mask.shift()).cumsum()
         for _, group_df in df[mask].groupby(group_ids):
-            # if len(group_df) < 2: # Отсечение одиночных аномалий
-            #     continue
-
             start_time = group_df["timestamp"].min()
             end_time = group_df["timestamp"].max()
 
