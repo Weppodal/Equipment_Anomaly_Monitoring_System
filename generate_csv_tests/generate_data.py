@@ -64,7 +64,8 @@ def inject_anomaly(start_idx, duration, param_name, delta, anomaly_type):
 
 # 2. Внедряем 12 размеченных аномалий (по ТЗ нужно минимум 10)
 # События 1-4: Перегрев (рост температуры до ~88-95 °C на 10-15 минут)
-overheat_starts = [500, 2100, 4800, 7900]
+#overheat_starts = [500, 2100, 4800, 7900]
+overheat_starts = [500, 2100, 7900]
 for start in overheat_starts:
     inject_anomaly(
         start_idx=start,
@@ -73,13 +74,30 @@ for start in overheat_starts:
         delta=np.random.uniform(22.0, 26.0),
         anomaly_type="overheat",
     )
+# Добавим одиночный скачок температуры
+inject_anomaly(
+        start_idx=4800,
+        duration=0,
+        param_name="temperature",
+        delta=np.random.uniform(22.0, 26.0),
+        anomaly_type="overheat",
+    )
 
 # События 5-8: Скачок вибрации (рост до ~5-7 мм/с на 5-8 минут)
-vib_starts = [1200, 3400, 6100, 8800]
+#vib_starts = [1200, 3400, 6100, 8800]
+vib_starts = [1200, 6100, 8800]
 for start in vib_starts:
     inject_anomaly(
         start_idx=start,
         duration=6,
+        param_name="vibration",
+        delta=np.random.uniform(3.8, 4.8),
+        anomaly_type="high_vibration",
+    )
+# Добавим одиночный скачок вибрации
+inject_anomaly(
+        start_idx=3400,
+        duration=0,
         param_name="vibration",
         delta=np.random.uniform(3.8, 4.8),
         anomaly_type="high_vibration",
@@ -145,6 +163,10 @@ df_bad_num.to_csv(os.path.join(FIXTURES_DIR, "err_06_invalid_numbers.csv"), inde
 df_implicit_units = df.drop(columns=["temperature_unit"]).copy()
 df_implicit_units["temperature"] = np.round(df_implicit_units["temperature"] + 273.15, 2)
 df_implicit_units.to_csv(os.path.join(FIXTURES_DIR, "err_07_implicit_kelvin.csv"), index=False)
+
+df_celsius_but_kelvin_units = df.copy()
+df_celsius_but_kelvin_units["temperature"] = np.round(df_celsius_but_kelvin_units["temperature"] + 273.15, 2)
+df_celsius_but_kelvin_units.to_csv(os.path.join(FIXTURES_DIR, "err_08_celsius_but_kelvin.csv"), index=False)
 
 print(f"Готово! Файлы сохранены в папку {FIXTURES_DIR}")
 

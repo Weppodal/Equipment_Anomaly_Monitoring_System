@@ -1,4 +1,5 @@
 import os
+import json
 import plotly.graph_objects as go
 from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.responses import HTMLResponse
@@ -9,9 +10,26 @@ from app.analyze import detect_anomalies_threshold, detect_anomalies_isolation_f
 app = FastAPI(title="Мониторинг аномалий оборудования")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-REF_EVENTS_PATH = os.path.join(os.path.dirname(BASE_DIR), "tests", "fixtures", "reference_events.csv")
+ROOT_PATH = os.path.dirname(BASE_DIR)
+REF_EVENTS_PATH = os.path.join(ROOT_PATH, "tests", "fixtures", "reference_events.csv")
+
+CONFIG_PATH = os.path.join(ROOT_PATH, "config.json")
 
 templates = Jinja2Templates(directory=os.path.join(BASE_DIR, "templates"))
+
+# Функция чтения конфига с параметрами чувствительности нахождения аномалий
+def load_config() -> dict:
+    default = {"z_threshold": 4.5, "contamination": 0.015}
+    if not (os.path.exists(CONFIG_PATH)):
+        print("Файла конфигурации нет в корневой папке.")
+        return default
+
+    try:
+        with open(CONFIG_PATH, "r", encoding="utf-8") as file:
+            return default | json.load(file)
+    except Exception as ex:
+        print(f"Ошибка чтения файла конфигурации: {ex}")
+        return default
 
 # Функция генерации красных прямоугольников (shapes) для выбранного датчика и метода
 def get_shapes_for(param_name: str, events_list: list[dict]) -> list[dict]:
@@ -62,9 +80,12 @@ async def upload_file(
             },
         )
 
+    # Чтение конфига с параметрами чувствительности нахождения аномалий
+    cfg = load_config()
+
     # Делаем поиск аномалий 2-мя способами
-    thr_events = detect_anomalies_threshold(df)
-    ml_events = detect_anomalies_isolation_forest(df)
+    thr_events = detect_anomalies_threshold(df, z_threshold=cfg["z_threshold"])
+    ml_events = detect_anomalies_isolation_forest(df, contamination=cfg["contamination"])
 
     # Сравниваем оба метода с эталонной разметкой событий
     thr_compare = compare_events(thr_events, df, REF_EVENTS_PATH)

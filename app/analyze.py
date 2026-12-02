@@ -21,8 +21,8 @@ def _build_events_from_mask(df: pd.DataFrame, param_masks: dict[str, pd.Series])
         # Нумеруем непрерывные группы (островки) True в маске
         group_ids = (mask != mask.shift()).cumsum()
         for _, group_df in df[mask].groupby(group_ids):
-            if len(group_df) < 2: # Отсечение одиночных аномалий
-                continue
+            # if len(group_df) < 2: # Отсечение одиночных аномалий
+            #     continue
 
             start_time = group_df["timestamp"].min()
             end_time = group_df["timestamp"].max()
@@ -38,7 +38,7 @@ def _build_events_from_mask(df: pd.DataFrame, param_masks: dict[str, pd.Series])
                 "parameter_name": param,
                 "start_time": start_time,
                 "end_time": end_time,
-                "duration_min": int((end_time - start_time).total_seconds() // 60) + 1,
+                "duration_min": int((end_time - start_time).total_seconds() // 60),
                 "peak_value": round(peak_val, 3),
                 "deviation": round(max_diff, 3),
             })
@@ -51,7 +51,7 @@ def _build_events_from_mask(df: pd.DataFrame, param_masks: dict[str, pd.Series])
     return events
 
 
-def detect_anomalies_threshold(df: pd.DataFrame, z_threshold: float = 4.5) -> list[dict]:
+def detect_anomalies_threshold(df: pd.DataFrame, z_threshold: float = 6) -> list[dict]:
     """
     Метод 1 (Базовый): Пороговая схема на основе робастного Z-score (медиана и MAD).
     Используем медиану вместо среднего, чтобы резкие пики не размывали порог нормы.
@@ -73,12 +73,11 @@ def detect_anomalies_threshold(df: pd.DataFrame, z_threshold: float = 4.5) -> li
     return _build_events_from_mask(df, param_masks)
 
 
-def detect_anomalies_isolation_forest(df: pd.DataFrame, contamination: float = 0.015) -> list[dict]:
+def detect_anomalies_isolation_forest(df: pd.DataFrame, contamination: float = 0.0105) -> list[dict]:
     """
     Метод 2 (ML): Isolation Forest по всем 4 параметрам одновременно.
     Для каждой найденной аномальной точки определяет датчик с наибольшим относительным отклонением.
     """
-    X = df[NUMERIC_COLUMNS].copy()
 
     # Нормализуем признаки перед подачей в модель, чтобы датчики с разными шкалами (65°C и 1.8 мм/с) были равноправны
     z_df = pd.DataFrame(index=df.index)
@@ -94,7 +93,7 @@ def detect_anomalies_isolation_forest(df: pd.DataFrame, contamination: float = 0
 
     model = IsolationForest(n_estimators=200, contamination=contamination, random_state=42)
     preds = model.fit_predict(z_df)  # -1 = аномалия, 1 = норма
-    is_ml_anomaly = pd.Series(preds == -1, index=df.index)
+    is_ml_anomaly = pd.Series(preds == -1, index=df.index)# & (z_df.max(axis=1) > 5.0)
 
     # Распределяем найденные ML-аномалии по тому датчику, который отклонился сильнее всего
     dominant_param = z_df.idxmax(axis=1)
