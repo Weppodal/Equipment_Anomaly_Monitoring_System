@@ -86,6 +86,30 @@
                 grid-template-columns: 1fr;
             }
         }
+        tr.is-false {
+            background: #fef2f2;
+            color: #991b1b;
+            text-decoration: line-through; opacity: 0.75;
+        }
+        .btn-false {
+            background: #f59e0b;
+            padding: 5px 9px;
+            font-size: 12px;
+            border-radius: 4px;
+            color: #fff;
+            border: none;
+            cursor: pointer;
+        }
+        .btn-false:hover { background: #d97706; }
+        .btn-restore {
+            background: #64748b;
+            padding: 5px 9px;
+            font-size: 12px;
+            border-radius: 4px;
+            color: #fff;
+            border: none;
+            cursor: pointer;
+        }
     </style>
 </head>
 <body>
@@ -139,10 +163,10 @@
                 <tr>
                     <td><b>Пороговый метод</b></td>
                     <td>{{ thr_compare.ref_count }}</td>
-                    <td>{{ thr_compare.found }}</td>
-                    <td>{{ thr_compare.missed }}</td>
-                    <td>{{ thr_compare.false_alarms }}</td>
-                    <td>{{ thr_compare.false_alarms_per_hour }}</td>
+                    <td id="thr-tp-count">{{ thr_compare.found }}</td>
+                    <td id="thr-fn-count">{{ thr_compare.missed }}</td>
+                    <td id="thr-fp-count">{{ thr_compare.false_alarms }}</td>
+                    <td id="thr-fp-rate">{{ thr_compare.false_alarms_per_hour }}</td>
                     <td>
                         {% if thr_compare.k02_passed %}
                             <span class="badge-ok">Пройден</span>
@@ -154,10 +178,10 @@
                 <tr>
                     <td><b>ML-метод (Isolation Forest)</b></td>
                     <td>{{ ml_compare.ref_count }}</td>
-                    <td>{{ ml_compare.found }}</td>
-                    <td>{{ ml_compare.missed }}</td>
-                    <td>{{ ml_compare.false_alarms }}</td>
-                    <td>{{ ml_compare.false_alarms_per_hour }}</td>
+                    <td id="ml-tp-count">{{ ml_compare.found }}</td>
+                    <td id="ml-fn-count">{{ ml_compare.missed }}</td>
+                    <td id="ml-fp-count">{{ ml_compare.false_alarms }}</td>
+                    <td id="ml-fp-rate">{{ ml_compare.false_alarms_per_hour }}</td>
                     <td>
                         {% if ml_compare.k02_passed %}
                             <span class="badge-ok">Пройден</span>
@@ -198,6 +222,7 @@
                         <td><b>{{ ev.parameter_name }}</b></td>
                         <td>{{ ev.start_time }}<br>{{ ev.end_time }} ({{ ev.duration_min }} м.)</td>
                         <td>{{ ev.peak_value }} ({% if ev.deviation > 0 %}+{% endif %}{{ ev.deviation }})</td>
+                        <td><button type="button" class="btn-false" onclick="toggleFalseAlarm(this, 'thr', {{ ev.event_id }})">Ложная</button></td>
                     </tr>
                     {% endfor %}
                 </tbody>
@@ -222,12 +247,151 @@
                         <td><b>{{ ev.parameter_name }}</b></td>
                         <td>{{ ev.start_time }}<br>{{ ev.end_time }} ({{ ev.duration_min }} м.)</td>
                         <td>{{ ev.peak_value }} ({% if ev.deviation > 0 %}+{% endif %}{{ ev.deviation }})</td>
+                        <td><button type="button" class="btn-false" onclick="toggleFalseAlarm(this, 'ml', {{ ev.event_id }})">Ложная</button></td>
                     </tr>
                     {% endfor %}
                 </tbody>
             </table>
         </div>
     </div>
+
+    <script>
+        const TOTAL_ROWS = {{ summary.rows }}
+
+        const ALL_EVENTS = {
+            ml: {{ ml_events_json | tojson }},
+            thr: {{ thr_events_json | tojson }}
+        };
+
+        const falseIds = { ml: new Set(), thr: new Set() };
+
+        function getActiveEvents(method, paramName) {
+            return ALL_EVENTS[method].filter(
+                ev => ev.parameter_name === paramName && !falseIds[method].has(ev.event_id)
+            );
+        }
+
+        // Вычисляем середину интервала напрямую в миллисекундах без сдвига часового пояса
+        function getMidTimestamp(startStr, endStr) {
+            const parseLocal = (s) => {
+                const [datePart, timePart] = s.split(' ');
+                const [y, m, d] = datePart.split('-').map(Number);
+                const [hh, mm, ss] = timePart.split(':').map(Number);
+                return new Date(y, m - 1, d, hh, mm, ss).getTime();
+            };
+            const mid = new Date((parseLocal(startStr) + parseLocal(endStr)) / 2);
+            const pad = (n) => String(n).padStart(2, '0');
+            return `${mid.getFullYear()}-${pad(mid.getMonth() + 1)}-${pad(mid.getDate())} ` +
+                   `${pad(mid.getHours())}:${pad(mid.getMinutes())}:${pad(mid.getSeconds())}`;
+        }
+
+        function buildShapesFor(method, paramName) {
+            return getActiveEvents(method, paramName).map(ev => ({
+                type: 'rect',
+                xref: 'x',
+                yref: 'paper',
+                x0: ev.start_time,
+                x1: ev.end_time,
+                y0: 0,
+                y1: 1,
+                fillcolor: 'rgba(220, 38, 38, 0.28)',
+                line: { color: 'rgba(220, 38, 38, 0.85)', width: 1 },
+                layer: 'below'
+            }));
+        }
+
+        function rebuildPlot() {
+            const plotDiv = document.getElementById('telemetry-plot');
+            if (!plotDiv) return;
+
+            const params = ['temperature', 'vibration', 'current', 'pressure'];
+            const methods = [
+                { key: 'thr', label: 'Пороговый метод' },
+                { key: 'ml', label: 'Isolation Forest' }
+            ];
+
+            // Запоминаем, какой пункт выпадающего меню сейчас выбран
+            const menu = plotDiv.layout.updatemenus.at(0);
+            const activeIdx = menu.active || 0;
+            const curMethod = activeIdx < 4 ? 'thr' : 'ml';
+            const curParam = params.at(activeIdx % 4);
+
+            // Копируем текущие данные линий и заново заполняем маркеры событий
+            const newData = [...plotDiv.data];
+            methods.forEach((m, mIdx) => {
+                params.forEach((p, pIdx) => {
+                    const traceIdx = 4 + mIdx * 4 + pIdx;
+                    const active = getActiveEvents(m.key, p);
+
+                    newData[traceIdx].x = active.map(ev => getMidTimestamp(ev.start_time, ev.end_time));
+                    newData[traceIdx].y = active.map(ev => ev.peak_value);
+                    newData[traceIdx].text = active.map(ev => {
+                        const sign = ev.deviation > 0 ? '+' : '';
+                        return `<b>Событие #${ev.event_id} (${m.label})</b><br>` +
+                               `Начало: ${ev.start_time}<br>` +
+                               `Конец: ${ev.end_time} (${ev.duration_min} мин.)<br>` +
+                               `Пик: ${ev.peak_value} (откл. ${sign}${ev.deviation})`;
+                    });
+                });
+            });
+
+            // Обновляем кнопки меню и текущие красные прямоугольники
+            const newLayout = { ...plotDiv.layout };
+            newLayout.updatemenus.at(0).buttons.forEach((btn, btnIdx) => {
+                const m = btnIdx < 4 ? 'thr' : 'ml';
+                const p = params.at(btnIdx % 4);
+                btn.args.at(1).shapes = buildShapesFor(m, p);
+            });
+            newLayout.shapes = buildShapesFor(curMethod, curParam);
+
+            // Полностью перерисовываем график с актуальным списком событий
+            Plotly.react(plotDiv, newData, newLayout);
+        }
+
+        async function toggleFalseAlarm(btn, method, eventId) {
+            const row = btn.closest('tr');
+            const isNowFalse = !falseIds[method].has(eventId);
+
+            if (isNowFalse) {
+                falseIds[method].add(eventId);
+                row.classList.add('is-false');
+                btn.textContent = 'Вернуть';
+                btn.className = 'btn-restore';
+            } else {
+                falseIds[method].delete(eventId);
+                row.classList.remove('is-false');
+                btn.textContent = 'Ложная';
+                btn.className = 'btn-false';
+            }
+
+            // Перерисовываем график
+            rebuildPlot();
+
+            // Отправляем оставшиеся активные события в Python-функцию compare_events для честного пересчёта
+            const activeEvents = ALL_EVENTS[method].filter(ev => !falseIds[method].has(ev.event_id));
+            const response = await fetch('/api/recalculate-compare', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    active_events: activeEvents,
+                    total_rows: TOTAL_ROWS
+                })
+            });
+
+            if (response.ok) {
+                const m = await response.json();
+                if (m.found !== undefined) {
+                    document.getElementById(`${method}-tp-count`).textContent = m.found;
+                    document.getElementById(`${method}-fn-count`).textContent = m.missed;
+                    document.getElementById(`${method}-fp-count`).textContent = m.false_alarms;
+                    document.getElementById(`${method}-fp-rate`).textContent = m.false_alarms_per_hour;
+                    document.getElementById(`${method}-k02-status`).innerHTML = m.k02_passed
+                        ? '<span class="badge-ok">Пройден</span>'
+                        : '<span class="badge-warn">Не пройден</span>';
+                }
+            }
+        }
+    </script>
     {% endif %}
 
 </body>

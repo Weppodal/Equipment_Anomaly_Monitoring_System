@@ -1,11 +1,13 @@
 import os
 import json
+from pandas import to_datetime, DataFrame
 import plotly.graph_objects as go
 from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from app.validate import validate_telemetry_csv
 from app.analyze import detect_anomalies_threshold, detect_anomalies_isolation_forest, compare_events
+from pydantic import BaseModel
 
 app = FastAPI(title="Мониторинг аномалий оборудования")
 
@@ -49,6 +51,27 @@ def get_shapes_for(param_name: str, events_list: list[dict]) -> list[dict]:
         for ev in events_list
         if ev["parameter_name"] == param_name
     ]
+
+class RecalculateRequest(BaseModel):
+    active_events: list[dict]
+    total_rows: int
+
+@app.post("/api/recalculate-compare")
+async def recalculate_metrics(payload: RecalculateRequest):
+    """Честный пересчёт метрик сравнения с эталоном через compare_events после ручной фильтрации."""
+    events_for_eval = [
+        {
+            **ev,
+            "start_time": to_datetime(ev["start_time"]),
+            "end_time": to_datetime(ev["end_time"]),
+        }
+        for ev in payload.active_events
+    ]
+
+    # Создаём пустой DataFrame нужной длины только для расчёта длительности в часах (total_rows / 60)
+    dummy_df = DataFrame(index=range(payload.total_rows))
+    metrics = compare_events(events_for_eval, dummy_df, REF_EVENTS_PATH)
+    return metrics or {}
 
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
@@ -192,7 +215,7 @@ async def upload_file(
         ],
     )
 
-    plot_html = fig.to_html(full_html=False, include_plotlyjs="cdn")
+    plot_html = fig.to_html(full_html=False, include_plotlyjs="cdn", div_id="telemetry-plot")
 
     summary = {
         "filename": file.filename,
@@ -201,6 +224,15 @@ async def upload_file(
         "start_time": df["timestamp"].min(),
         "end_time": df["timestamp"].max(),
     }
+
+    thr_events_json = [
+        {**e, "start_time": str(e["start_time"]), "end_time": str(e["end_time"])}
+        for e in thr_events
+    ]
+    ml_events_json = [
+        {**e, "start_time": str(e["start_time"]), "end_time": str(e["end_time"])}
+        for e in ml_events
+    ]
 
     return templates.TemplateResponse(
         request=request,
@@ -211,6 +243,8 @@ async def upload_file(
             "plot_html": plot_html,
             "thr_events": thr_events,
             "ml_events": ml_events,
+            "thr_events_json":thr_events_json,
+            "ml_events_json":ml_events_json,
             "thr_compare": thr_compare,
             "ml_compare": ml_compare,
         },
