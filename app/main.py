@@ -160,10 +160,11 @@ async def upload_file(
                     x=mid_times,
                     y=peaks,
                     mode="markers",
+                    name="Пик аномалии",
                     marker=dict(size=14, color="rgba(220, 38, 38, 0.75)", symbol="diamond"),
                     text=hover_texts,
                     hoverinfo="text",
-                    showlegend=False,
+                    showlegend=True,
                     visible=(default_visible_idx == idx),
                 )
             )
@@ -200,6 +201,7 @@ async def upload_file(
         yaxis_title=params_info[0][1],
         height=480,
         margin=dict(l=20, r=20, t=90, b=20),
+        showlegend=True,
         shapes = get_shapes_for("temperature", thr_events),
         updatemenus=[
             dict(
