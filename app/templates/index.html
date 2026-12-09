@@ -110,6 +110,18 @@
             border: none;
             cursor: pointer;
         }
+        .form-row {
+            margin-bottom:15px;
+            background:#f8fafc;
+            padding:10px 15px;
+            border-radius:6px;
+            border:1px solid #e2e8f0;
+        }
+        #filter-error {
+            color: #dc2626;
+            font-size: 13px;
+            font-weight: bold;
+        }
     </style>
 </head>
 <body>
@@ -198,6 +210,23 @@
     {% if plot_html %}
     <div class="card">
         <h1>Панель графиков сигналов</h1>
+        <div class="form-row">
+            <label for="filter-start"><b>Интервал времени от:</b></label>
+            <input type="datetime-local" id="filter-start" step="60"
+                value="{{ summary.start_time.strftime('%Y-%m-%dT%H:%M') }}"
+                min="{{ summary.start_time.strftime('%Y-%m-%dT%H:%M') }}"
+                max="{{ summary.end_time.strftime('%Y-%m-%dT%H:%M') }}">
+
+            <label for="filter-end"><b>до:</b></label>
+            <input type="datetime-local" id="filter-end" step="60"
+                value="{{ summary.end_time.strftime('%Y-%m-%dT%H:%M') }}"
+                min="{{ summary.start_time.strftime('%Y-%m-%dT%H:%M') }}"
+                max="{{ summary.end_time.strftime('%Y-%m-%dT%H:%M') }}">
+
+            <button type="button" onclick="applyTimeFilter()">Применить</button>
+            <button type="button" style="background: #64748b;" onclick="resetTimeFilter()">Сбросить</button>
+            <span id="filter-error"></span>
+        </div>
         {{ plot_html | safe }}
     </div>
     {% endif %}
@@ -217,7 +246,9 @@
                 </thead>
                 <tbody>
                     {% for ev in thr_events %}
-                    <tr>
+                    <tr data-param="{{ ev.parameter_name}}"
+                        data-start="{{ ev.start_time }}"
+                        data-end="{{ ev.end_time }}">
                         <td>{{ ev.event_id }}</td>
                         <td><b>{{ ev.parameter_name }}</b></td>
                         <td>{{ ev.start_time }}<br>{{ ev.end_time }} ({{ ev.duration_min }} м.)</td>
@@ -242,7 +273,9 @@
                 </thead>
                 <tbody>
                     {% for ev in ml_events %}
-                    <tr>
+                    <tr data-param="{{ ev.parameter_name}}"
+                        data-start="{{ ev.start_time }}"
+                        data-end="{{ ev.end_time }}">
                         <td>{{ ev.event_id }}</td>
                         <td><b>{{ ev.parameter_name }}</b></td>
                         <td>{{ ev.start_time }}<br>{{ ev.end_time }} ({{ ev.duration_min }} м.)</td>
@@ -257,6 +290,9 @@
 
     <script>
         const TOTAL_ROWS = {{ summary.rows }}
+        const DEFAULT_START = "{{ summary.start_time.strftime('%Y-%m-%dT%H:%M') }}";
+        const DEFAULT_END = "{{ summary.end_time.strftime('%Y-%m-%dT%H:%M') }}";
+        let currentTimeRange = null; // null означает показ всего периода
 
         const ALL_EVENTS = {
             ml: {{ ml_events_json | tojson }},
@@ -264,6 +300,61 @@
         };
 
         const falseIds = { ml: new Set(), thr: new Set() };
+
+        function filterEventTables() {
+            const rows = document.querySelectorAll('tr[data-start]');
+            rows.forEach(row => {
+                const rowStartTime = row.getAttribute('data-start');
+                const rowEndTime = row.getAttribute('data-end');;
+
+                // Проверка пересечения события с выбранным интервалом времени [start, end]
+                let timeMatch = true;
+                if (currentTimeRange) {
+                    const [filterStartTime, filterEndTime] = currentTimeRange;
+                    timeMatch = (rowStartTime <= filterEndTime) && (rowEndTime >= filterStartTime);
+                }
+
+                row.style.display = timeMatch ? '' : 'none';
+            });
+        }
+
+        function applyTimeFilter() {
+            const startInput = document.getElementById('filter-start').value;
+            const endInput = document.getElementById('filter-end').value;
+            const errSpan = document.getElementById('filter-error');
+            errSpan.textContent = '';
+
+            if (!startInput || !endInput)
+            {
+                errSpan.textContent = "Укажите границы интервала времени!";
+                return;
+            }
+
+            const startTime = startInput.replace('T', ' ') + ':00';
+            const endTime = endInput.replace('T', ' ') + ':00';
+
+            if (startTime >= endTime)
+            {
+                errSpan.textContent = 'Время «от» должно быть меньше времени «до»!';
+                return;
+            }
+
+            currentTimeRange = [startTime, endTime];
+            rebuildPlot();
+
+            filterEventTables();
+        }
+
+        function resetTimeFilter() {
+            document.getElementById('filter-start').value = DEFAULT_START
+            document.getElementById('filter-end').value = DEFAULT_END
+            document.getElementById('filter-error').textContent = '';
+            currentTimeRange = null;
+
+            rebuildPlot();
+
+            filterEventTables();
+        }
 
         function getActiveEvents(method, paramName) {
             return ALL_EVENTS[method].filter(
@@ -343,6 +434,14 @@
                 btn.args.at(1).shapes = buildShapesFor(m, p);
             });
             newLayout.shapes = buildShapesFor(curMethod, curParam);
+
+            // Устанавливаем границы временного интервала по фильтру
+            if (currentTimeRange){
+                newLayout.xaxis.range = currentTimeRange;
+                newLayout.xaxis.autorange = false;
+            } else {
+                newLayout.xaxis.autorange = true;
+            }
 
             // Полностью перерисовываем график с актуальным списком событий
             Plotly.react(plotDiv, newData, newLayout);
