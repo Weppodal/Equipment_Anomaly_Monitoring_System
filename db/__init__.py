@@ -1,15 +1,16 @@
 import hashlib
 import os
-from sqlalchemy.schema import CreateIndex, CreateTable
-from app.database import Base, SessionLocal, engine
-from app.models import AnalyzingMethod, Parameter, Review, User, UserRole
 
+from sqlalchemy.schema import CreateIndex, CreateTable
+from db.database import Base, PROJECT_ROOT, SessionLocal, engine, get_db
+from db.models import AnalyzingMethod, Parameter, Review, User, UserRole
 
 def hash_pwd(password: str) -> str:
     return hashlib.sha256(password.encode("utf-8")).hexdigest()
 
 
 def init_database():
+    """Создаёт таблицы, заполняет справочники и выгружает DDL в docs/schema.sql."""
     print("Создание таблиц в PostgreSQL...")
     Base.metadata.create_all(bind=engine)
 
@@ -56,7 +57,7 @@ def init_database():
         db.close()
 
     # 6. Выгружаем чистый SQL-скрипт структуры таблиц в docs/schema.sql для отчёта
-    os.makedirs("docs", exist_ok=True)
+    os.makedirs(os.path.join(PROJECT_ROOT, "docs"), exist_ok=True)
     sql_lines = ["-- Схема базы данных PostgreSQL для системы мониторинга аномалий оборудования\n"]
     for table in Base.metadata.sorted_tables:
         sql_lines.append(str(CreateTable(table).compile(engine)).strip() + ";\n")

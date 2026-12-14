@@ -125,7 +125,6 @@
     </style>
 </head>
 <body>
-
     <div class="card">
         <h1>Загрузка телеметрии</h1>
         <form action="/upload" method="post" enctype="multipart/form-data" class="form-row">
@@ -134,6 +133,26 @@
             <button type="submit">Загрузить и проверить</button>
         </form>
     </div>
+
+    {% if recent_files %}
+    <div style="margin-top: 20px; padding-top: 15px; margin-botton: 10px; border-top: 1px solid #e2e8f0;">
+        <b style="font-size: 16px; font-weight: bold; margin-bottom: 10px; color: #1e293b;">Сохранённые файлы({{ recent_files | length }} шт.):</b>
+        <div style="display: flex; flex-direction: column; gap: 8px;">
+            {% for f in recent_files %}
+            {% set is_active = summary and summary.file_id == f.id %}
+            <a href="/files/{{ f.id }}"
+                style="display: flex; justify-content: space-between; align-items: center;
+                        padding: 10px 14px; border-radius: 6px; text-decoration: none; font-size: 14px;
+                        border: 1px solid {{ '#2563eb' if is_active else '#cbd5e1' }};
+                        background: {{ '#eff6ff' if is_active else '#f8fafc' }};
+                        color: #1e293b; font-weight: {{ 'bold' if is_active else 'normal' }};">
+                <span>#{{ f.id }} &mdash; {{ f.filename }} (Оборудование: {{ f.device_id }})</span>
+                <span style="color: #64748b; font-size: 13px;">{{ f.row_count }} записей</span>
+            </a>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
 
     {% if error %}
     <div class="alert-error">
@@ -231,7 +250,7 @@
     </div>
     {% endif %}
 
-     {% if summary %}
+    {% if summary %}
     <div class="grid-2">
         <div class="card">
             <h2>События: Пороговый метод ({{ thr_events | length }} шт.)</h2>
@@ -246,14 +265,21 @@
                 </thead>
                 <tbody>
                     {% for ev in thr_events %}
-                    <tr data-param="{{ ev.parameter_name}}"
+                    <tr class="{{ 'is-false' if ev.review_status == 'false_alarm' else '' }}"
+                        data-param="{{ ev.parameter_name}}"
                         data-start="{{ ev.start_time }}"
                         data-end="{{ ev.end_time }}">
                         <td>{{ ev.event_id }}</td>
                         <td><b>{{ ev.parameter_name }}</b></td>
                         <td>{{ ev.start_time }}<br>{{ ev.end_time }} ({{ ev.duration_min }} м.)</td>
                         <td>{{ ev.peak_value }} ({% if ev.deviation > 0 %}+{% endif %}{{ ev.deviation }})</td>
-                        <td><button type="button" class="btn-false" onclick="toggleFalseAlarm(this, 'thr', {{ ev.event_id }})">Ложная</button></td>
+                        <td>
+                            {% if ev.review_status == 'false_alarm' %}
+                                <button type="button" class="btn-restore" onclick="toggleFalseAlarm(this, 'thr', {{ ev.event_id }}, {{ ev.db_id or 'null' }})">Вернуть</button>
+                            {% else %}
+                                <button type="button" class="btn-false" onclick="toggleFalseAlarm(this, 'thr', {{ ev.event_id }}, {{ ev.db_id or 'null' }})">Ложная</button>
+                            {% endif %}
+                        </td>
                     </tr>
                     {% endfor %}
                 </tbody>
@@ -273,88 +299,45 @@
                 </thead>
                 <tbody>
                     {% for ev in ml_events %}
-                    <tr data-param="{{ ev.parameter_name}}"
+                    <tr class="{{ 'is-false' if ev.review_status == 'false_alarm' else '' }}"
+                        data-param="{{ ev.parameter_name}}"
                         data-start="{{ ev.start_time }}"
                         data-end="{{ ev.end_time }}">
                         <td>{{ ev.event_id }}</td>
                         <td><b>{{ ev.parameter_name }}</b></td>
                         <td>{{ ev.start_time }}<br>{{ ev.end_time }} ({{ ev.duration_min }} м.)</td>
                         <td>{{ ev.peak_value }} ({% if ev.deviation > 0 %}+{% endif %}{{ ev.deviation }})</td>
-                        <td><button type="button" class="btn-false" onclick="toggleFalseAlarm(this, 'ml', {{ ev.event_id }})">Ложная</button></td>
+                        <td>
+                            {% if ev.review_status == 'false_alarm' %}
+                                <button type="button" class="btn-restore" onclick="toggleFalseAlarm(this, 'ml', {{ ev.event_id }}, {{ ev.db_id or 'null' }})">Вернуть</button>
+                            {% else %}
+                                <button type="button" class="btn-false" onclick="toggleFalseAlarm(this, 'ml', {{ ev.event_id }}, {{ ev.db_id or 'null' }})">Ложная</button>
+                            {% endif %}
+                        </td>
                     </tr>
                     {% endfor %}
                 </tbody>
             </table>
         </div>
     </div>
+    {% endif %}
 
+    {% if summary %}
     <script>
-        const TOTAL_ROWS = {{ summary.rows }}
-        const DEFAULT_START = "{{ summary.start_time.strftime('%Y-%m-%dT%H:%M') }}";
-        const DEFAULT_END = "{{ summary.end_time.strftime('%Y-%m-%dT%H:%M') }}";
-        let currentTimeRange = null; // null означает показ всего периода
-
+        const TOTAL_ROWS = {{ summary.rows }};
         const ALL_EVENTS = {
-            ml: {{ ml_events_json | tojson }},
-            thr: {{ thr_events_json | tojson }}
+            thr: {{ thr_events_json | tojson }},
+            ml: {{ ml_events_json | tojson }}
         };
 
-        const falseIds = { ml: new Set(), thr: new Set() };
+        const falseIds = {
+            thr: new Set(ALL_EVENTS.thr.filter(e => e.review_status === 'false_alarm').map(e => e.event_id)),
+            ml: new Set(ALL_EVENTS.ml.filter(e => e.review_status === 'false_alarm').map(e => e.event_id))
+        };
 
-        function filterEventTables() {
-            const rows = document.querySelectorAll('tr[data-start]');
-            rows.forEach(row => {
-                const rowStartTime = row.getAttribute('data-start');
-                const rowEndTime = row.getAttribute('data-end');;
-
-                // Проверка пересечения события с выбранным интервалом времени [start, end]
-                let timeMatch = true;
-                if (currentTimeRange) {
-                    const [filterStartTime, filterEndTime] = currentTimeRange;
-                    timeMatch = (rowStartTime <= filterEndTime) && (rowEndTime >= filterStartTime);
-                }
-
-                row.style.display = timeMatch ? '' : 'none';
-            });
-        }
-
-        function applyTimeFilter() {
-            const startInput = document.getElementById('filter-start').value;
-            const endInput = document.getElementById('filter-end').value;
-            const errSpan = document.getElementById('filter-error');
-            errSpan.textContent = '';
-
-            if (!startInput || !endInput)
-            {
-                errSpan.textContent = "Укажите границы интервала времени!";
-                return;
-            }
-
-            const startTime = startInput.replace('T', ' ') + ':00';
-            const endTime = endInput.replace('T', ' ') + ':00';
-
-            if (startTime >= endTime)
-            {
-                errSpan.textContent = 'Время «от» должно быть меньше времени «до»!';
-                return;
-            }
-
-            currentTimeRange = [startTime, endTime];
-            rebuildPlot();
-
-            filterEventTables();
-        }
-
-        function resetTimeFilter() {
-            document.getElementById('filter-start').value = DEFAULT_START
-            document.getElementById('filter-end').value = DEFAULT_END
-            document.getElementById('filter-error').textContent = '';
-            currentTimeRange = null;
-
-            rebuildPlot();
-
-            filterEventTables();
-        }
+        const DEFAULT_START = "{{ summary.start_time.strftime('%Y-%m-%dT%H:%M') }}";
+        const DEFAULT_END = "{{ summary.end_time.strftime('%Y-%m-%dT%H:%M') }}";
+        let currentTimeRange = null;
 
         function getActiveEvents(method, paramName) {
             return ALL_EVENTS[method].filter(
@@ -362,7 +345,6 @@
             );
         }
 
-        // Вычисляем середину интервала напрямую в миллисекундах без сдвига часового пояса
         function getMidTimestamp(startStr, endStr) {
             const parseLocal = (s) => {
                 const [datePart, timePart] = s.split(' ');
@@ -393,21 +375,20 @@
 
         function rebuildPlot() {
             const plotDiv = document.getElementById('telemetry-plot');
-            if (!plotDiv) return;
+            if (!plotDiv || !plotDiv.layout || !plotDiv.layout.updatemenus) return;
 
             const params = ['temperature', 'vibration', 'current', 'pressure'];
+            // Порядок строго как в app/main.py: сначала Пороговый (0..3), потом ML (4..7)
             const methods = [
                 { key: 'thr', label: 'Пороговый метод' },
-                { key: 'ml', label: 'Isolation Forest' }
+                { key: 'ml', label: 'ML Isolation Forest' }
             ];
 
-            // Запоминаем, какой пункт выпадающего меню сейчас выбран
             const menu = plotDiv.layout.updatemenus.at(0);
             const activeIdx = menu.active || 0;
             const curMethod = activeIdx < 4 ? 'thr' : 'ml';
             const curParam = params.at(activeIdx % 4);
 
-            // Копируем текущие данные линий и заново заполняем маркеры событий
             const newData = [...plotDiv.data];
             methods.forEach((m, mIdx) => {
                 params.forEach((p, pIdx) => {
@@ -426,7 +407,6 @@
                 });
             });
 
-            // Обновляем кнопки меню и текущие красные прямоугольники
             const newLayout = { ...plotDiv.layout };
             newLayout.updatemenus.at(0).buttons.forEach((btn, btnIdx) => {
                 const m = btnIdx < 4 ? 'thr' : 'ml';
@@ -435,19 +415,66 @@
             });
             newLayout.shapes = buildShapesFor(curMethod, curParam);
 
-            // Устанавливаем границы временного интервала по фильтру
-            if (currentTimeRange){
+            if (currentTimeRange) {
                 newLayout.xaxis.range = currentTimeRange;
                 newLayout.xaxis.autorange = false;
             } else {
                 newLayout.xaxis.autorange = true;
             }
 
-            // Полностью перерисовываем график с актуальным списком событий
             Plotly.react(plotDiv, newData, newLayout);
         }
 
-        async function toggleFalseAlarm(btn, method, eventId) {
+        function filterEventTables() {
+            const rows = document.querySelectorAll('tr[data-start]');
+            rows.forEach(row => {
+                const rowStart = row.getAttribute('data-start');
+                const rowEnd = row.getAttribute('data-end');
+
+                let timeMatch = true;
+                if (currentTimeRange) {
+                    const [filterStart, filterEnd] = currentTimeRange;
+                    timeMatch = (rowStart <= filterEnd) && (rowEnd >= filterStart);
+                }
+                row.style.display = timeMatch ? '' : 'none';
+            });
+        }
+
+        function applyTimeFilter() {
+            const startInput = document.getElementById('filter-start').value;
+            const endInput = document.getElementById('filter-end').value;
+            const errSpan = document.getElementById('filter-error');
+            if (errSpan) errSpan.textContent = '';
+
+            if (!startInput || !endInput) {
+                if (errSpan) errSpan.textContent = 'Укажите обе границы времени.';
+                return;
+            }
+
+            const startFormatted = startInput.replace('T', ' ') + ':00';
+            const endFormatted = endInput.replace('T', ' ') + ':00';
+
+            if (startFormatted >= endFormatted) {
+                if (errSpan) errSpan.textContent = 'Время «от» должно быть меньше времени «до»!';
+                return;
+            }
+
+            currentTimeRange = [startFormatted, endFormatted];
+            rebuildPlot();
+            filterEventTables();
+        }
+
+        function resetTimeFilter() {
+            document.getElementById('filter-start').value = DEFAULT_START;
+            document.getElementById('filter-end').value = DEFAULT_END;
+            const errSpan = document.getElementById('filter-error');
+            if (errSpan) errSpan.textContent = '';
+            currentTimeRange = null;
+            rebuildPlot();
+            filterEventTables();
+        }
+
+        async function toggleFalseAlarm(btn, method, eventId, dbEventId = null) {
             const row = btn.closest('tr');
             const isNowFalse = !falseIds[method].has(eventId);
 
@@ -463,36 +490,43 @@
                 btn.className = 'btn-false';
             }
 
-            // Перерисовываем график
             rebuildPlot();
 
-            // Отправляем оставшиеся активные события в Python-функцию compare_events для честного пересчёта
             const activeEvents = ALL_EVENTS[method].filter(ev => !falseIds[method].has(ev.event_id));
             const response = await fetch('/api/recalculate-compare', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     active_events: activeEvents,
-                    total_rows: TOTAL_ROWS
+                    total_rows: TOTAL_ROWS,
+                    toggled_db_id: dbEventId,
+                    new_status: isNowFalse ? 'false_alarm' : 'confirmed'
                 })
             });
 
             if (response.ok) {
                 const m = await response.json();
                 if (m.found !== undefined) {
-                    document.getElementById(`${method}-tp-count`).textContent = m.found;
-                    document.getElementById(`${method}-fn-count`).textContent = m.missed;
-                    document.getElementById(`${method}-fp-count`).textContent = m.false_alarms;
-                    document.getElementById(`${method}-fp-rate`).textContent = m.false_alarms_per_hour;
-                    document.getElementById(`${method}-k02-status`).innerHTML = m.k02_passed
-                        ? '<span class="badge-ok">Пройден</span>'
-                        : '<span class="badge-warn">Не пройден</span>';
+                    const tpCell = document.getElementById(`${method}-tp-count`);
+                    const fnCell = document.getElementById(`${method}-fn-count`);
+                    const fpCell = document.getElementById(`${method}-fp-count`);
+                    const rateCell = document.getElementById(`${method}-fp-rate`);
+                    const k02Cell = document.getElementById(`${method}-k02-status`);
+
+                    if (tpCell) tpCell.textContent = m.found;
+                    if (fnCell) fnCell.textContent = m.missed;
+                    if (fpCell) fpCell.textContent = m.false_alarms;
+                    if (rateCell) rateCell.textContent = m.false_alarms_per_hour;
+                    if (k02Cell) {
+                        k02Cell.innerHTML = m.k02_passed
+                            ? '<span class="badge-ok">Пройден</span>'
+                            : '<span class="badge-warn">Не пройден</span>';
+                    }
                 }
             }
         }
     </script>
     {% endif %}
-
 </body>
 </html>
 

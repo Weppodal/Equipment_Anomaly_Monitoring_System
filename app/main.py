@@ -1,13 +1,22 @@
 import os
 import json
+
 from pandas import to_datetime, DataFrame
 import plotly.graph_objects as go
-from fastapi import FastAPI, File, Request, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, File, Request, UploadFile, Depends
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+from urllib.parse import quote
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.validate import validate_telemetry_csv
 from app.analyze import detect_anomalies_threshold, detect_anomalies_isolation_forest, compare_events
-from pydantic import BaseModel
+
+from db import get_db, init_database
+from db.crud import load_file_from_db, save_analysis_to_db, update_event_review_in_db
+from db.models import TelemetryFile
 
 app = FastAPI(title="Мониторинг аномалий оборудования")
 
@@ -18,6 +27,14 @@ REF_EVENTS_PATH = os.path.join(ROOT_PATH, "tests", "fixtures", "reference_events
 CONFIG_PATH = os.path.join(ROOT_PATH, "config.json")
 
 templates = Jinja2Templates(directory=os.path.join(BASE_DIR, "templates"))
+
+def get_recent_files(db: Session) -> list:
+    """Возвращает историю файлов из БД, либо пустой список, если БД недоступна."""
+    try:
+        return db.query(TelemetryFile).order_by(TelemetryFile.id.desc()).limit(10).all()
+    except SQLAlchemyError as ex:
+        print(f"[DB Warning] Не удалось получить историю файлов: {ex}")
+        return []
 
 # Функция чтения конфига с параметрами чувствительности нахождения аномалий
 def load_config() -> dict:
@@ -52,67 +69,24 @@ def get_shapes_for(param_name: str, events_list: list[dict]) -> list[dict]:
         if ev["parameter_name"] == param_name
     ]
 
-class RecalculateRequest(BaseModel):
-    active_events: list[dict]
-    total_rows: int
-
-@app.post("/api/recalculate-compare")
-async def recalculate_metrics(payload: RecalculateRequest):
-    """Честный пересчёт метрик сравнения с эталоном через compare_events после ручной фильтрации."""
-    events_for_eval = [
-        {
-            **ev,
-            "start_time": to_datetime(ev["start_time"]),
-            "end_time": to_datetime(ev["end_time"]),
-        }
-        for ev in payload.active_events
-    ]
-
-    # Создаём пустой DataFrame нужной длины только для расчёта длительности в часах (total_rows / 60)
-    dummy_df = DataFrame(index=range(payload.total_rows))
-    metrics = compare_events(events_for_eval, dummy_df, REF_EVENTS_PATH)
-    return metrics or {}
-
-@app.get("/", response_class=HTMLResponse)
-async def index(request: Request):
-    return templates.TemplateResponse(request=request, name="index.html")
-
-
-@app.post("/upload", response_class=HTMLResponse)
-async def upload_file(
+def render_analysis_response(
     request: Request,
-    file: UploadFile = File(...),
+    db: Session,
+    df: DataFrame,
+    thr_events: list[dict],
+    ml_events: list[dict],
+    filename: str,
+    file_id: int | None = None,
+    warning: str | None = None,
 ):
-    if not file.filename.endswith(".csv"):
-        return templates.TemplateResponse(
-            request=request,
-            name="index.html",
-            context = {"error": "Некорректное расширение файла. Загрузите файл в формате .csv"},
-        )
-
-    content = await file.read()
-    df, error, warning = validate_telemetry_csv(content)
-
-    if error:
-        return templates.TemplateResponse(
-            request=request,
-            name="index.html",
-            context={
-                "error": error,
-                "filename": file.filename,
-            },
-        )
-
-    # Чтение конфига с параметрами чувствительности нахождения аномалий
-    cfg = load_config()
-
-    # Делаем поиск аномалий 2-мя способами
-    thr_events = detect_anomalies_threshold(df, z_threshold=cfg["z_threshold"])
-    ml_events = detect_anomalies_isolation_forest(df, contamination=cfg["contamination"])
+    """Функция построения и вывода графика, сравнений, событий"""
+    # Берём только не ложные события
+    active_thr = [e for e in thr_events if e.get("review_status", "confirmed") != "false_alarm"]
+    active_ml = [e for e in ml_events if e.get("review_status", "confirmed") != "false_alarm"]
 
     # Сравниваем оба метода с эталонной разметкой событий
-    thr_compare = compare_events(thr_events, df, REF_EVENTS_PATH)
-    ml_compare = compare_events(ml_events, df, REF_EVENTS_PATH)
+    thr_compare = compare_events(active_thr, df, REF_EVENTS_PATH)
+    ml_compare = compare_events(active_ml, df, REF_EVENTS_PATH)
 
     # Делаем графики параметров из прочтённого файла
     params_info = [
@@ -141,7 +115,7 @@ async def upload_file(
     param_buttons = []
 
     for method_offset, (method_name, events_list, default_visible_idx) in enumerate(
-        (("Пороговый метод", thr_events, 0), ("ML Isolation Forest", ml_events, None))
+        (("Пороговый метод", active_thr, 0), ("ML Isolation Forest", active_ml, None))
     ):
         # Маркеры в центрах аномалий для всплывающих подсказок при наведении
         for idx, (col, _) in enumerate(params_info):
@@ -202,7 +176,7 @@ async def upload_file(
         height=480,
         margin=dict(l=20, r=20, t=90, b=20),
         showlegend=True,
-        shapes = get_shapes_for("temperature", thr_events),
+        shapes = get_shapes_for("temperature", active_thr),
         updatemenus=[
             dict(
                 active=0,
@@ -220,7 +194,8 @@ async def upload_file(
     plot_html = fig.to_html(full_html=False, include_plotlyjs="cdn", div_id="telemetry-plot")
 
     summary = {
-        "filename": file.filename,
+        "file_id": file_id,
+        "filename": filename,
         "rows": len(df),
         "device_id": device_id,
         "start_time": df["timestamp"].min(),
@@ -249,5 +224,150 @@ async def upload_file(
             "ml_events_json":ml_events_json,
             "thr_compare": thr_compare,
             "ml_compare": ml_compare,
+            "recent_files": get_recent_files(db),
         },
     )
+
+class RecalculateRequest(BaseModel):
+    active_events: list[dict]
+    total_rows: int
+    toggled_db_id: int | None = None
+    new_status: str | None = None
+
+@app.on_event("startup")
+def on_startup():
+    try:
+        init_database()
+    except Exception as ex:
+        print(f"[DB Warning] Ошибка инициализации базы данных: {ex}")
+
+@app.post("/api/recalculate-compare")
+async def recalculate_metrics(payload: RecalculateRequest, db: Session = Depends(get_db)):
+    """Честный пересчёт метрик сравнения с эталоном через compare_events после ручной фильтрации."""
+    if payload.toggled_db_id is not None and payload.new_status in ("confirmed", "false_alarm"):
+        try:
+            update_event_review_in_db(db, payload.toggled_db_id, payload.new_status)
+        except SQLAlchemyError:
+            db.rollback()
+
+    events_for_eval = [
+        {
+            **ev,
+            "start_time": to_datetime(ev["start_time"]),
+            "end_time": to_datetime(ev["end_time"]),
+        }
+        for ev in payload.active_events
+    ]
+
+    # Создаём пустой DataFrame нужной длины только для расчёта длительности в часах (total_rows / 60)
+    dummy_df = DataFrame(index=range(payload.total_rows))
+    metrics = compare_events(events_for_eval, dummy_df, REF_EVENTS_PATH)
+    return metrics or {}
+
+@app.get("/", response_class=HTMLResponse)
+async def index(request: Request, session: Session = Depends(get_db)):
+    return templates.TemplateResponse(
+        request=request,
+        name="index.html",
+        context={"recent_files": get_recent_files(session)}
+    )
+
+
+@app.get("/files/{file_id}", response_class=HTMLResponse)
+async def view_file(
+    file_id: int,
+    request: Request,
+    warning : str | None = None,
+    db: Session = Depends(get_db),
+):
+    try:
+        loaded = load_file_from_db(db, file_id)
+    except SQLAlchemyError:
+        loaded = None
+
+    if not loaded:
+        return templates.TemplateResponse(
+            request=request,
+            name="index.html",
+            context={
+                "recent_files": get_recent_files(db),
+                "error":f"Файл с ID={file_id} не найден.",
+            }
+        )
+
+    db_file, df, thr_events, ml_events = loaded
+
+    return render_analysis_response(
+        request=request,
+        db=db,
+        df=df,
+        thr_events=thr_events,
+        ml_events=ml_events,
+        filename=db_file.filename,
+        file_id=db_file.id,
+        warning=warning,
+    )
+
+@app.post("/upload", response_class=HTMLResponse)
+async def upload_file(
+    request: Request,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    recent_files = get_recent_files(db)
+
+    if not file.filename.endswith(".csv"):
+        return templates.TemplateResponse(
+            request=request,
+            name="index.html",
+            context = {
+                "recent_files": recent_files,
+                "error": "Некорректное расширение файла. Загрузите файл в формате .csv",
+            },
+        )
+
+    content = await file.read()
+    df, error, warning = validate_telemetry_csv(content)
+
+    if error:
+        return templates.TemplateResponse(
+            request=request,
+            name="index.html",
+            context={
+                "recent_files": recent_files,
+                "error": error,
+                "filename": file.filename,
+            },
+        )
+
+    # Чтение конфига с параметрами чувствительности нахождения аномалий
+    cfg = load_config()
+
+    # Делаем поиск аномалий 2-мя способами и сохраняем их
+    thr_events = detect_anomalies_threshold(df, z_threshold=cfg["z_threshold"])
+    ml_events = detect_anomalies_isolation_forest(df, contamination=cfg["contamination"])
+
+    try:
+        db_file = save_analysis_to_db(db, file.filename, df, thr_events, ml_events)
+        redirect_url = f"/files/{db_file.id}"
+        if warning:
+            redirect_url += f"?warning={quote(warning)}"
+
+        return RedirectResponse(url=redirect_url, status_code=303)
+    except SQLAlchemyError as ex:
+        db.rollback()
+        print(f"[DB Warning] Ошибка сохранения в базу данных: {ex}")
+
+        db_note = "База данных недоступна: анализ выполнен в автономном режиме (данные не сохранены в историю)."
+        combined_warning = f"{warning}\n{db_note}" if warning else db_note
+
+        return render_analysis_response(
+            request=request,
+            db=db,
+            df=df,
+            thr_events=thr_events,
+            ml_events=ml_events,
+            filename=file.filename,
+            file_id=None,
+            warning=combined_warning,
+        )
