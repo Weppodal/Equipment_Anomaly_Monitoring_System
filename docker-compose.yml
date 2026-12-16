@@ -1,20 +1,33 @@
 services:
   db:
     image: postgres:15-alpine
-    container_name: anomaly_postgres
+    container_name: telemetry_postgres
     restart: unless-stopped
-    env_file:
-      - .env
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-telemetry_db}
+      POSTGRES_USER: ${POSTGRES_USER:-telemetry_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-telemetry_pass}
     ports:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-telemetry_user} -d ${POSTGRES_DB:-telemetry_db}"]
       interval: 5s
       timeout: 5s
       retries: 5
 
+  web:
+    build: .
+    container_name: telemetry_web
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-telemetry_user}:${POSTGRES_PASSWORD:-telemetry_pass}@db:5432/${POSTGRES_DB:-telemetry_db}
+    depends_on:
+      db:
+        condition: service_healthy
+
 volumes:
   postgres_data:
-
