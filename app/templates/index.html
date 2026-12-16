@@ -322,6 +322,10 @@
     </div>
     {% endif %}
 
+    {% if summary and summary.file_id %}
+        <button type="button" style="background: #16a34a;" onclick="downloadReport()">Экспортировать отчёт</button>
+    {% endif %}
+
     {% if summary %}
     <script>
         const TOTAL_ROWS = {{ summary.rows }};
@@ -524,6 +528,18 @@
                     }
                 }
             }
+        }
+
+        function downloadReport() {
+            const fileId = {{ summary.file_id if summary and summary.file_id else 'null' }};
+            if (!fileId) return;
+
+            let url = `/files/${fileId}/export`;
+            if (currentTimeRange) {
+                const [startStr, endStr] = currentTimeRange;
+                url += `?start=${encodeURIComponent(startStr)}&end=${encodeURIComponent(endStr)}`;
+            }
+            window.location.href = url;
         }
     </script>
     {% endif %}

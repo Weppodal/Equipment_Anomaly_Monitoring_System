@@ -4,19 +4,20 @@ import json
 from pandas import to_datetime, DataFrame
 import plotly.graph_objects as go
 from fastapi import FastAPI, File, Request, UploadFile, Depends
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from urllib.parse import quote
 from sqlalchemy.exc import SQLAlchemyError
+from datetime import datetime
 
 from app.validate import validate_telemetry_csv
 from app.analyze import detect_anomalies_threshold, detect_anomalies_isolation_forest, compare_events
 
 from db import get_db, init_database
 from db.crud import load_file_from_db, save_analysis_to_db, update_event_review_in_db
-from db.models import TelemetryFile
+from db.models import TelemetryFile, AuditLog, User
 
 app = FastAPI(title="Мониторинг аномалий оборудования")
 
@@ -371,3 +372,119 @@ async def upload_file(
             file_id=None,
             warning=combined_warning,
         )
+
+@app.get("/files/{file_id}/export")
+async def export_report(
+    file_id: int,
+    start: str | None = None,
+    end: str | None = None,
+    db: Session = Depends(get_db),
+):
+    """Формирует и скачивает итоговый HTML-отчёт по выбранному файлу и периоду (Ф-08 / Экран И-05)."""
+    loaded = load_file_from_db(db, file_id)
+    if not loaded:
+        return Response(content="Файл не найден в базе данных", status_code=404)
+
+    db_file, df, thr_events, ml_events = loaded
+
+    # Фильтруем ряд и события по выбранному периоду, если переданы start и end
+    period_start = to_datetime(start) if start else df["timestamp"].min()
+    period_end = to_datetime(end) if end else df["timestamp"].max()
+
+    df_period = df[(df["timestamp"] >= period_start) & (df["timestamp"] <= period_end)]
+
+    def filter_events(events: list[dict]) -> list[dict]:
+        return [
+            e for e in events
+            if (e["start_time"] <= period_end) and (e["end_time"] >= period_start)
+        ]
+
+    thr_period = filter_events(thr_events)
+    ml_period = filter_events(ml_events)
+
+    # # Считаем статистику по подтверждённым и ложным событиям за период
+    # thr_confirmed = [e for e in thr_period if e.get("review_status") != "false_alarm"]
+    # ml_confirmed = [e for e in ml_period if e.get("review_status") != "false_alarm"]
+
+    # Пишем действие в журнал аудита (AuditLog)
+    try:
+        user = db.query(User).filter(User.username == "engineer_1").first()
+        db.add(
+            AuditLog(
+                user_id=user.id if user else None,
+                action="EXPORT_REPORT",
+                details=f"Экспортирован итоговый отчёт по файлу '{db_file.filename}' (ID={file_id}) за период {period_start} — {period_end}",
+            )
+        )
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+
+    def build_events_rows(events: list[dict]) -> str:
+        if not events:
+            return "<tr><td colspan='6' style='text-align:center;'>Событий за выбранный период не обнаружено</td></tr>"
+        rows_html = []
+        for e in events:
+            is_false = e.get("review_status") == "false_alarm"
+            status_text = "Ложная тревога" if is_false else "Подтверждено"
+            row_style = "color: #991b1b; text-decoration: line-through;" if is_false else ""
+            rows_html.append(
+                f"<tr style='{row_style}'>"
+                f"<td>{e['event_id']}</td>"
+                f"<td><b>{e['parameter_name']}</b></td>"
+                f"<td>{e['start_time']}</td>"
+                f"<td>{e['end_time']} ({e['duration_min']} мин.)</td>"
+                f"<td>{e['peak_value']} ({e['deviation']:+})</td>"
+                f"<td>{status_text}</td>"
+                f"</tr>"
+            )
+        return "\n".join(rows_html)
+
+    report_html = f"""<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Итоговый отчёт — {db_file.filename}</title>
+    <style>
+        body {{ font-family: Arial, sans-serif; max-width: 960px; margin: 30px auto; color: #1e293b; line-height: 1.5; }}
+        h1 {{ border-bottom: 2px solid #2563eb; padding-bottom: 10px; font-size: 22px; }}
+        h2 {{ font-size: 17px; margin-top: 25px; color: #0f172a; }}
+        .meta {{ background: #f8fafc; border: 1px solid #cbd5e1; padding: 15px; border-radius: 6px; }}
+        table {{ width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }}
+        th, td {{ border: 1px solid #cbd5e1; padding: 8px 10px; text-align: left; }}
+        th {{ background: #f1f5f9; }}
+    </style>
+</head>
+<body>
+    <h1>Итоговый отчёт по мониторингу аномалий оборудования</h1>
+    <div class="meta">
+        <b>Файл телеметрии:</b> {db_file.filename} (ID в БД: #{db_file.id})<br>
+        <b>Идентификатор оборудования:</b> {db_file.device_id}<br>
+        <b>Анализируемый период:</b> {period_start} &mdash; {period_end} (измерений в периоде: {len(df_period)})<br>
+        <b>Дата формирования отчёта:</b> {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
+    </div>
+
+    <h2>1. Журнал событий: Пороговый метод</h2>
+    <table>
+        <thead>
+            <tr><th>№</th><th>Параметр</th><th>Начало</th><th>Конец (Длит.)</th><th>Пик (Откл.)</th><th>Статус проверки</th></tr>
+        </thead>
+        <tbody>{build_events_rows(thr_period)}</tbody>
+    </table>
+
+    <h2>2. Журнал событий: Isolation Forest</h2>
+    <table>
+        <thead>
+            <tr><th>№</th><th>Параметр</th><th>Начало</th><th>Конец (Длит.)</th><th>Пик (Откл.)</th><th>Статус проверки</th></tr>
+        </thead>
+        <tbody>{build_events_rows(ml_period)}</tbody>
+    </table>
+</body>
+</html>"""
+
+    safe_name = f"report_file_{file_id}.html"
+    return Response(
+        content=report_html.encode("utf-8"),
+        media_type="text/html; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+    )
