@@ -90,7 +90,7 @@ def detect_anomalies_isolation_forest(df: pd.DataFrame, contamination: float = 0
 
     model = IsolationForest(n_estimators=200, contamination=contamination, random_state=42)
     preds = model.fit_predict(z_df)  # -1 = аномалия, 1 = норма
-    is_ml_anomaly = pd.Series(preds == -1, index=df.index)# & (z_df.max(axis=1) > 5.0)
+    is_ml_anomaly = pd.Series(preds == -1, index=df.index) & (z_df.max(axis=1) > 5.0)
 
     # Распределяем найденные ML-аномалии по тому датчику, который отклонился сильнее всего
     dominant_param = z_df.idxmax(axis=1)
