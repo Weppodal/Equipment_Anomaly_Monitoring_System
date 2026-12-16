@@ -3,7 +3,7 @@ import json
 
 from pandas import to_datetime, DataFrame
 import plotly.graph_objects as go
-from fastapi import FastAPI, File, Request, UploadFile, Depends
+from fastapi import FastAPI, File, Request, UploadFile, Depends, Cookie, Form
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
@@ -28,6 +28,27 @@ REF_EVENTS_PATH = os.path.join(ROOT_PATH, "tests", "fixtures", "reference_events
 CONFIG_PATH = os.path.join(ROOT_PATH, "config.json")
 
 templates = Jinja2Templates(directory=os.path.join(BASE_DIR, "templates"))
+
+def get_current_user(db: Session, username: str | None) -> dict:
+    """Возвращает словарь с данными активного пользователя из БД (по умолчанию engineer_1)."""
+    target_name = username or "engineer_1"
+    try:
+        user = db.query(User).filter(User.username == target_name).first()
+        if not user:
+            user = db.query(User).first()
+        if user:
+            return {"id": user.id, "username": user.username, "role": user.role.name}
+    except SQLAlchemyError:
+        pass
+    return {"id": None, "username": "engineer_1", "role": "engineer"}
+
+def get_all_users(db: Session) -> list[dict]:
+    """Список всех пользователей из БД для переключателя в шапке."""
+    try:
+        users = db.query(User).order_by(User.id).all()
+        return [{"username": u.username, "role": u.role.name} for u in users]
+    except SQLAlchemyError:
+        return [{"username": "engineer_1", "role": "engineer"}]
 
 def get_recent_files(db: Session) -> list:
     """Возвращает историю файлов из БД, либо пустой список, если БД недоступна."""
@@ -79,6 +100,7 @@ def render_analysis_response(
     filename: str,
     file_id: int | None = None,
     warning: str | None = None,
+    active_username: str | None = None,
 ):
     """Функция построения и вывода графика, сравнений, событий"""
     # Берём только не ложные события
@@ -226,6 +248,9 @@ def render_analysis_response(
             "thr_compare": thr_compare,
             "ml_compare": ml_compare,
             "recent_files": get_recent_files(db),
+            "current_user": get_current_user(db, active_username),
+            "all_users": get_all_users(db),
+            "config": load_config(),
         },
     )
 
@@ -243,13 +268,22 @@ def on_startup():
         print(f"[DB Warning] Ошибка инициализации базы данных: {ex}")
 
 @app.post("/api/recalculate-compare")
-async def recalculate_metrics(payload: RecalculateRequest, db: Session = Depends(get_db)):
+async def recalculate_metrics(
+    payload: RecalculateRequest,
+    db: Session = Depends(get_db),
+    active_username: str | None = Cookie(default="engineer_1"),
+):
     """Честный пересчёт метрик сравнения с эталоном через compare_events после ручной фильтрации."""
-    if payload.toggled_db_id is not None and payload.new_status in ("confirmed", "false_alarm"):
-        try:
-            update_event_review_in_db(db, payload.toggled_db_id, payload.new_status)
-        except SQLAlchemyError:
-            db.rollback()
+    current_user = get_current_user(db, active_username)
+
+    if payload.toggled_db_id is not None:
+        if current_user["role"] == "operator":
+            return Response(content="Оператору запрещено изменять статус событий", status_code=403)
+        if payload.new_status in ("confirmed", "false_alarm"):
+            try:
+                update_event_review_in_db(db, payload.toggled_db_id, payload.new_status, user_id=current_user["id"])
+            except SQLAlchemyError:
+                db.rollback()
 
     events_for_eval = [
         {
@@ -266,13 +300,60 @@ async def recalculate_metrics(payload: RecalculateRequest, db: Session = Depends
     return metrics or {}
 
 @app.get("/", response_class=HTMLResponse)
-async def index(request: Request, session: Session = Depends(get_db)):
+async def index(
+    request: Request,
+    active_username: str | None = Cookie(default="engineer_1"),
+    session: Session = Depends(get_db)
+):
     return templates.TemplateResponse(
         request=request,
         name="index.html",
-        context={"recent_files": get_recent_files(session)}
+        context={
+            "recent_files": get_recent_files(session),
+            "current_user": get_current_user(session, active_username),
+            "all_users": get_all_users(session),
+            "config": load_config(),
+        }
     )
 
+@app.post("/set-user")
+async def set_user(request: Request, username: str = Form(...)):
+    """Сохраняет выбранного пользователя в cookie и возвращает на текущую страницу."""
+    referer = request.headers.get("referer") or "/"
+    response = RedirectResponse(url=referer, status_code=303)
+    response.set_cookie(key="active_username", value=username, httponly=True)
+    return response
+
+@app.post("/api/update-config")
+async def update_config(
+    request: Request,
+    z_threshold: float = Form(...),
+    contamination: float = Form(...),
+    active_username: str | None = Cookie(default="engineer_1"),
+    db: Session = Depends(get_db),
+):
+    """Изменение чувствительности алгоритмов (доступно только для роли researcher)."""
+    current_user = get_current_user(db, active_username)
+    if current_user["role"] != "researcher":
+        return Response(content="Недостаточно прав: изменение параметров доступно только Исследователю.", status_code=403)
+
+    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump({"z_threshold": z_threshold, "contamination": contamination}, f, indent=4)
+
+    try:
+        db.add(
+            AuditLog(
+                user_id=current_user["id"],
+                action="UPDATE_CONFIG",
+                details=f"Обновлены параметры чувствительности: z_threshold={z_threshold}, contamination={contamination}",
+            )
+        )
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+
+    referer = request.headers.get("referer") or "/"
+    return RedirectResponse(url=referer, status_code=303)
 
 @app.get("/files/{file_id}", response_class=HTMLResponse)
 async def view_file(
@@ -280,6 +361,7 @@ async def view_file(
     request: Request,
     warning : str | None = None,
     db: Session = Depends(get_db),
+    active_username: str | None = Cookie(default="engineer_1"),
 ):
     try:
         loaded = load_file_from_db(db, file_id)
@@ -293,6 +375,9 @@ async def view_file(
             context={
                 "recent_files": get_recent_files(db),
                 "error":f"Файл с ID={file_id} не найден.",
+                "current_user": get_current_user(db, active_username),
+                "all_users": get_all_users(db),
+                "config": load_config(),
             }
         )
 
@@ -307,6 +392,7 @@ async def view_file(
         filename=db_file.filename,
         file_id=db_file.id,
         warning=warning,
+        active_username=active_username
     )
 
 @app.post("/upload", response_class=HTMLResponse)
@@ -314,7 +400,11 @@ async def upload_file(
     request: Request,
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
+    active_username: str | None = Cookie(default="engineer_1"),
 ):
+    """Загрузка CSV файлов"""
+    current_user = get_current_user(db, active_username)
+
     recent_files = get_recent_files(db)
 
     if not file.filename.endswith(".csv"):
@@ -324,6 +414,9 @@ async def upload_file(
             context = {
                 "recent_files": recent_files,
                 "error": "Некорректное расширение файла. Загрузите файл в формате .csv",
+                "current_user": current_user,
+                "all_users": get_all_users(db),
+                "config": load_config(),
             },
         )
 
@@ -338,6 +431,9 @@ async def upload_file(
                 "recent_files": recent_files,
                 "error": error,
                 "filename": file.filename,
+                "current_user": current_user,
+                "all_users": get_all_users(db),
+                "config": load_config(),
             },
         )
 
@@ -349,7 +445,7 @@ async def upload_file(
     ml_events = detect_anomalies_isolation_forest(df, contamination=cfg["contamination"])
 
     try:
-        db_file = save_analysis_to_db(db, file.filename, df, thr_events, ml_events)
+        db_file = save_analysis_to_db(db, file.filename, df, thr_events, ml_events, user_id=current_user["id"])
         redirect_url = f"/files/{db_file.id}"
         if warning:
             redirect_url += f"?warning={quote(warning)}"
@@ -371,6 +467,7 @@ async def upload_file(
             filename=file.filename,
             file_id=None,
             warning=combined_warning,
+            active_username=active_username
         )
 
 @app.get("/files/{file_id}/export")
@@ -379,8 +476,11 @@ async def export_report(
     start: str | None = None,
     end: str | None = None,
     db: Session = Depends(get_db),
+    active_username: str | None = Cookie(default="engineer_1"),
 ):
     """Формирует и скачивает итоговый HTML-отчёт по выбранному файлу и периоду (Ф-08 / Экран И-05)."""
+    current_user = get_current_user(db, active_username)
+
     loaded = load_file_from_db(db, file_id)
     if not loaded:
         return Response(content="Файл не найден в базе данных", status_code=404)
@@ -411,7 +511,7 @@ async def export_report(
         user = db.query(User).filter(User.username == "engineer_1").first()
         db.add(
             AuditLog(
-                user_id=user.id if user else None,
+                user_id=current_user["id"],
                 action="EXPORT_REPORT",
                 details=f"Экспортирован итоговый отчёт по файлу '{db_file.filename}' (ID={file_id}) за период {period_start} — {period_end}",
             )

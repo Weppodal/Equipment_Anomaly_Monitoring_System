@@ -102,9 +102,9 @@ CREATE TABLE telemetry_series (
 	FOREIGN KEY(file_id) REFERENCES telemetry_files (id) ON DELETE CASCADE
 );
 
-CREATE INDEX ix_telemetry_series_id ON telemetry_series (id);
-
 CREATE INDEX ix_telemetry_series_file_ts ON telemetry_series (file_id, timestamp);
+
+CREATE INDEX ix_telemetry_series_id ON telemetry_series (id);
 
 CREATE TABLE anomaly_events (
 	id INTEGER NOT NULL, 

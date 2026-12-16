@@ -51,6 +51,7 @@
             color: #991b1b;
             padding: 15px;
             border-radius: 4px;
+            margin-top: 20px;
             margin-bottom: 20px;
             white-space: pre-line;
         }
@@ -59,7 +60,17 @@
             border-left: 4px solid #16a34a;
             color: #166534;
             padding: 15px;
+            margin-top: 20px;
             border-radius: 4px;
+            margin-bottom: 20px;
+        }
+        .alert-warning {
+            background: #fef3c7;
+            border-left: 4px solid #f59e0b;
+            color: #92400e;
+            padding: 15px;
+            border-radius: 4px;
+            margin-top: 20px;
             margin-bottom: 20px;
         }
         .badge-ok {
@@ -125,6 +136,40 @@
     </style>
 </head>
 <body>
+        <div class="card" style="display: flex; justify-content: space-between; align-items: center; background: #1e293b; color: #fff; padding: 14px 25px;">
+        <div>
+            <b style="font-size: 16px;">Система мониторинга аномалий оборудования</b>
+            <div style="font-size: 13px; color: #cbd5e1; margin-top: 3px;">
+                Активный пользователь: <b>{{ current_user.username }}</b> (Роль: <b>{{ current_user.role }}</b>)
+            </div>
+        </div>
+        <form action="/set-user" method="post" style="display: flex; gap: 10px; align-items: center;">
+            <label for="user-select" style="font-size: 13px;">Сменить роль:</label>
+            <select name="username" id="user-select" onchange="this.form.submit()" style="padding: 6px 10px; border-radius: 4px; border: none;">
+                {% for u in all_users %}
+                <option value="{{ u.username }}" {% if u.username == current_user.username %}selected{% endif %}>
+                    {{ u.username }} ({{ u.role }})
+                </option>
+                {% endfor %}
+            </select>
+        </form>
+    </div>
+
+    {% if current_user.role == 'researcher' and config %}
+    <div class="card" style="border-left: 4px solid #7c3aed;">
+        <h2 style="font-size: 16px; margin-bottom: 10px;">Панель исследователя: настройка чувствительности алгоритмов (config.json)</h2>
+        <form action="/api/update-config" method="post" class="form-row">
+            <label>Порог Z-score (<code>z_threshold</code>):</label>
+            <input type="number" step="0.1" name="z_threshold" value="{{ config.z_threshold }}" style="width: 90px; padding: 6px;">
+
+            <label>Доля аномалий ML (<code>contamination</code>):</label>
+            <input type="number" step="0.001" name="contamination" value="{{ config.contamination }}" style="width: 90px; padding: 6px;">
+
+            <button type="submit" style="background: #7c3aed;">Сохранить параметры</button>
+        </form>
+    </div>
+    {% endif %}
+
     <div class="card">
         <h1>Загрузка телеметрии</h1>
         <form action="/upload" method="post" enctype="multipart/form-data" class="form-row">
@@ -169,7 +214,7 @@
     {% endif %}
 
     {% if warning %}
-    <div style="background: #fef3c7; border-left: 4px solid #f59e0b; color: #92400e; padding: 15px; border-radius: 4px; margin-bottom: 20px;">
+    <div class="alert-warning">
         <strong>Предупреждение при проверке единиц измерения:</strong><br>
         {{ warning }}
     </div>
@@ -274,10 +319,16 @@
                         <td>{{ ev.start_time }}<br>{{ ev.end_time }} ({{ ev.duration_min }} м.)</td>
                         <td>{{ ev.peak_value }} ({% if ev.deviation > 0 %}+{% endif %}{{ ev.deviation }})</td>
                         <td>
-                            {% if ev.review_status == 'false_alarm' %}
-                                <button type="button" class="btn-restore" onclick="toggleFalseAlarm(this, 'thr', {{ ev.event_id }}, {{ ev.db_id or 'null' }})">Вернуть</button>
+                            {% if current_user.role == 'operator' %}
+                                <span style="color: #64748b; font-size: 12px;">
+                                    {{ 'Ложная тревога' if ev.review_status == 'false_alarm' else 'Только просмотр' }}
+                                </span>
                             {% else %}
-                                <button type="button" class="btn-false" onclick="toggleFalseAlarm(this, 'thr', {{ ev.event_id }}, {{ ev.db_id or 'null' }})">Ложная</button>
+                                {% if ev.review_status == 'false_alarm' %}
+                                    <button type="button" class="btn-restore" onclick="toggleFalseAlarm(this, 'thr', {{ ev.event_id }}, {{ ev.db_id or 'null' }})">Вернуть</button>
+                                {% else %}
+                                    <button type="button" class="btn-false" onclick="toggleFalseAlarm(this, 'thr', {{ ev.event_id }}, {{ ev.db_id or 'null' }})">Ложная</button>
+                                {% endif %}
                             {% endif %}
                         </td>
                     </tr>
@@ -308,10 +359,16 @@
                         <td>{{ ev.start_time }}<br>{{ ev.end_time }} ({{ ev.duration_min }} м.)</td>
                         <td>{{ ev.peak_value }} ({% if ev.deviation > 0 %}+{% endif %}{{ ev.deviation }})</td>
                         <td>
-                            {% if ev.review_status == 'false_alarm' %}
-                                <button type="button" class="btn-restore" onclick="toggleFalseAlarm(this, 'ml', {{ ev.event_id }}, {{ ev.db_id or 'null' }})">Вернуть</button>
+                            {% if current_user.role == 'operator' %}
+                                <span style="color: #64748b; font-size: 12px;">
+                                    {{ 'Ложная тревога' if ev.review_status == 'false_alarm' else 'Только просмотр' }}
+                                </span>
                             {% else %}
-                                <button type="button" class="btn-false" onclick="toggleFalseAlarm(this, 'ml', {{ ev.event_id }}, {{ ev.db_id or 'null' }})">Ложная</button>
+                                {% if ev.review_status == 'false_alarm' %}
+                                    <button type="button" class="btn-restore" onclick="toggleFalseAlarm(this, 'thr', {{ ev.event_id }}, {{ ev.db_id or 'null' }})">Вернуть</button>
+                                {% else %}
+                                    <button type="button" class="btn-false" onclick="toggleFalseAlarm(this, 'thr', {{ ev.event_id }}, {{ ev.db_id or 'null' }})">Ложная</button>
+                                {% endif %}
                             {% endif %}
                         </td>
                     </tr>
@@ -323,7 +380,19 @@
     {% endif %}
 
     {% if summary and summary.file_id %}
-        <button type="button" style="background: #16a34a;" onclick="downloadReport()">Экспортировать отчёт</button>
+    <div class="card" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 15px;">
+        <div>
+            <div style="font-size: 16px; font-weight: bold; color: #1e293b;">Формирование итогового отчёта</div>
+            <div style="font-size: 13px; color: #64748b; margin-top: 4px;">
+                В отчёт попадут события за выбранный в фильтрах интервал с учётом актуальных отметок «Подтверждено / Ложная».
+            </div>
+        </div>
+        <button type="button"
+                style="background: #16a34a; padding: 12px 24px; font-size: 15px; border-radius: 6px;"
+                onclick="downloadReport()">
+            Экспортировать отчёт (.html)
+        </button>
+    </div>
     {% endif %}
 
     {% if summary %}

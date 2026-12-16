@@ -9,11 +9,9 @@ def save_analysis_to_db(
     df: pd.DataFrame,
     thr_events: list[dict],
     ml_events: list[dict],
-    username: str = "engineer_1",
+    user_id: int | None = None,
 ) -> TelemetryFile:
     """Сохраняет загруженный файл, временной ряд, запуски анализа и найденные события в БД."""
-    user = db.query(User).filter(User.username == username).first()
-
     # 1. Создаём запись о загруженном файле
     db_file = TelemetryFile(
         filename=filename,
@@ -21,7 +19,7 @@ def save_analysis_to_db(
         row_count=len(df),
         start_time=df["timestamp"].min().to_pydatetime(),
         end_time=df["timestamp"].max().to_pydatetime(),
-        uploader_id=user.id if user else None,
+        uploader_id=user_id,
     )
     db.add(db_file)
     db.flush()
@@ -73,7 +71,7 @@ def save_analysis_to_db(
     # 4. Пишем запись в журнал аудита
     db.add(
         AuditLog(
-            user_id=user.id if user else None,
+            user_id=user_id,
             action="UPLOAD_AND_ANALYZE",
             details=f"Загружен файл '{filename}' (ID={db_file.id}), найдено событий: ПОРОГ={len(thr_events)}, ML={len(ml_events)}",
         )
@@ -129,7 +127,12 @@ def load_file_from_db(db: Session, file_id: int):
 
     return db_file, df, thr_events, ml_events
 
-def update_event_review_in_db(db: Session, db_event_id: int, new_status: str, username: str = "engineer_1") -> bool:
+def update_event_review_in_db(
+    db: Session,
+    db_event_id: int,
+    new_status: str,
+    user_id: int | None = None,
+) -> bool:
     """Обновляет статус проверки события ('confirmed' или 'false_alarm') в БД."""
     db_ev = db.query(AnomalyEvent).filter(AnomalyEvent.id == db_event_id).first()
     review = db.query(Review).filter(Review.name == new_status).first()
@@ -137,10 +140,9 @@ def update_event_review_in_db(db: Session, db_event_id: int, new_status: str, us
         return False
 
     db_ev.review_id = review.id
-    user = db.query(User).filter(User.username == username).first()
     db.add(
         AuditLog(
-            user_id=user.id if user else None,
+            user_id=user_id,
             action="UPDATE_EVENT_REVIEW",
             details=f"Событие ID={db_event_id} (локальный №{db_ev.local_event_id}) отмечено как '{new_status}'",
         )
