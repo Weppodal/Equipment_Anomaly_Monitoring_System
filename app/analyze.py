@@ -119,12 +119,15 @@ def compare_events(detected_events: list[dict], df: pd.DataFrame, ref_path: str,
 
     for _, ref_row in ref_df.iterrows():
         for det in detected_events:
+            if det["event_id"] in matched_det_ids:
+                continue
             if det["parameter_name"] != ref_row["parameter_name"]:
                 continue
             # Проверяем пересечение временных интервалов с учётом допуска +-5 минут
             if (det["start_time"] <= ref_row["end_time"] + tol) and (det["end_time"] >= ref_row["start_time"] - tol):
                 matched_ref_ids.add(int(ref_row["event_id"]))
                 matched_det_ids.add(det["event_id"])
+                break
 
     ref_count = len(ref_df)
     found_count = len(matched_ref_ids)

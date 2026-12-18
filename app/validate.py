@@ -91,8 +91,8 @@ def validate_telemetry_csv(content: bytes):
 
         return None, (
             f"Ошибка Е-02 (Пропуски и NaN): обнаружены пустые значения в колонках: {', '.join(cols_with_nan)} "
-            f"(время: {time_info}).", None
-        )
+            f"(время: {time_info})."
+        ), None
 
     # Проверяем значение температуры, даже если есть колонка единиц измерения температуры и там написано "С", если нету этой колонки, по умолчанию считаем в Цельсиях
     if (df["temperature"] > 150).any() or (df["temperature"] < -50).any():

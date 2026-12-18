@@ -508,7 +508,6 @@ async def export_report(
 
     # Пишем действие в журнал аудита (AuditLog)
     try:
-        user = db.query(User).filter(User.username == "engineer_1").first()
         db.add(
             AuditLog(
                 user_id=current_user["id"],
